@@ -209,7 +209,43 @@ def wait_for_click():
 
 def draw_background():
     corners = [(0, 0), (0, _canvas_ys), (_canvas_xs, _canvas_ys), (_canvas_xs, 0)]
-    polygon(corners, _bg_color, fill_color=_bg_color, filled=True, smoothed=False)
+    bg = polygon(corners, _bg_color, fill_color=_bg_color, filled=True, smoothed=False)
+    if _canvas is not None:
+        _canvas.addtag_withtag('bg_rect', bg)
+
+
+def draw_risk_heatmap(cells, grid_width, grid_height):
+    """Draw Markov risk/hunt heatmap cells right above background and below walls/dots/agents."""
+    if _canvas is None or _canvas_xs is None:
+        return
+    try:
+        _canvas.delete('risk_heatmap')
+        grid_size = (_canvas_xs + 1) / float(grid_width + 1)
+        half = grid_size * 0.5
+        for (gx, gy, color) in cells:
+            cx = (gx + 1) * grid_size
+            cy = (grid_height - gy) * grid_size
+            _canvas.create_rectangle(
+                cx - half, cy - half, cx + half, cy + half,
+                fill=color, outline='', tags='risk_heatmap'
+            )
+        if _canvas.find_withtag('bg_rect'):
+            _canvas.tag_raise('risk_heatmap', 'bg_rect')
+            _canvas.tag_lower('risk_heatmap')
+            _canvas.tag_raise('risk_heatmap', 'bg_rect')
+        if not _canvas.find_withtag('risk_legend'):
+            font_sz = max(10, int(grid_size * 0.48))
+            _canvas.create_text(
+                _canvas_xs - grid_size * 0.6,
+                _canvas_ys - grid_size * 0.45,
+                text="riesgo  P + 0.5P² + 0.25P³",
+                fill='#e05a47',
+                anchor='e',
+                font=('Helvetica', font_sz, 'bold'),
+                tags='risk_legend'
+            )
+    except Exception:
+        pass
 
 
 def _destroy_window(event=None):

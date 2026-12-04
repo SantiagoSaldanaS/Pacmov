@@ -25,6 +25,7 @@ from game import Agent
 import pacman
 from collections import deque
 import multi_agents
+import graphics_utils
 
 
 # Para adaptar el repositorio a nuestro uso, debemos de adaptar dos comandos.
@@ -315,6 +316,36 @@ class MarkovAgent(Agent):
 
                 # Y guardamos la acción.
                 best_action = a
+
+        # Dibujar mapa de calor de riesgo Markov (P + 0.5*P^2 + 0.25*P^3) en tiempo real
+        if graphics_utils._canvas is not None:
+            walls = gameState.get_walls()
+            N = len(self.pos_to_idx)
+            risk_vec = np.zeros(N, dtype=float)
+            hunt_vec = np.zeros(N, dtype=float)
+            for g_i in normal_ghost_index:
+                risk_vec += self.P[g_i] + 0.5 * self.P2[g_i] + 0.25 * self.P3[g_i]
+            for g_i in weak_ghost_index:
+                hunt_vec += self.P[g_i] + 0.5 * self.P2[g_i] + 0.25 * self.P3[g_i]
+            cells = []
+            for idx in range(N):
+                r = risk_vec[idx]
+                h = hunt_vec[idx]
+                if r > 0.03:
+                    intensity = min(1.0, (r ** 0.65) * 1.15)
+                    red = int(35 + intensity * 175)
+                    green = int(8 + intensity * 24)
+                    blue = int(6 + intensity * 14)
+                    gx, gy = self.idx_to_pos[idx]
+                    cells.append((gx, gy, f'#{red:02x}{green:02x}{blue:02x}'))
+                elif h > 0.03:
+                    intensity = min(1.0, (h ** 0.65) * 1.15)
+                    red = int(6 + intensity * 18)
+                    green = int(40 + intensity * 145)
+                    blue = int(45 + intensity * 135)
+                    gx, gy = self.idx_to_pos[idx]
+                    cells.append((gx, gy, f'#{red:02x}{green:02x}{blue:02x}'))
+            graphics_utils.draw_risk_heatmap(cells, walls.width, walls.height)
 
         # Devolvemos la mejor acción encontrada en el espacio de búsqueda.
         return best_action
