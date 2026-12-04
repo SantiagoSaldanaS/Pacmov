@@ -32,6 +32,21 @@ _canvas_y = None
 _canvas_col = None      # Current colour (set to black below)
 _canvas_tsize = 12
 _canvas_tserifs = 0
+_is_fullscreen = False
+
+
+def _toggle_fullscreen(event=None):
+    global _is_fullscreen
+    if _root_window is not None:
+        _is_fullscreen = not _is_fullscreen
+        _root_window.attributes('-fullscreen', _is_fullscreen)
+
+
+def _exit_fullscreen(event=None):
+    global _is_fullscreen
+    if _root_window is not None and _is_fullscreen:
+        _is_fullscreen = False
+        _root_window.attributes('-fullscreen', False)
 
 
 def format_color(r, g, b):
@@ -63,26 +78,36 @@ def begin_graphics(width=640, height=480, color=format_color(0, 0, 0), title=Non
 
     global _root_window, _canvas, _canvas_x, _canvas_y, _canvas_xs, _canvas_ys, _bg_color
 
-    # Check for duplicate call
-    if _root_window is not None:
-        # Lose the window.
-        _root_window.destroy()
-
     # Save the canvas size parameters
     _canvas_xs, _canvas_ys = width - 1, height - 1
     _canvas_x, _canvas_y = 0, _canvas_ys
     _bg_color = color
 
+    # Reuse existing window in kiosk mode so it stays on the same monitor & fullscreen state
+    if _root_window is not None and _canvas is not None:
+        try:
+            _root_window.title(title or 'Pacmov — Expo Ingeniería (F11 Fullscreen)')
+            _root_window.configure(bg=color)
+            _canvas.config(width=width, height=height, bg=color, highlightthickness=0)
+            clear_screen()
+            _canvas.update()
+            _clear_keys()
+            return
+        except Exception:
+            _root_window = None
+            _canvas = None
+
     # Create the root window
     _root_window = tkinter.Tk()
     _root_window.protocol('WM_DELETE_WINDOW', _destroy_window)
-    _root_window.title(title or 'Graphics Window')
-    _root_window.resizable(0, 0)
+    _root_window.title(title or 'Pacmov — Expo Ingeniería (F11 Fullscreen)')
+    _root_window.configure(bg=color)
+    _root_window.resizable(True, True)
 
     # Create the canvas object
     try:
-        _canvas = tkinter.Canvas(_root_window, width=width, height=height)
-        _canvas.pack()
+        _canvas = tkinter.Canvas(_root_window, width=width, height=height, bg=color, highlightthickness=0)
+        _canvas.pack(expand=True)
         draw_background()
         _canvas.update()
     except:
@@ -90,6 +115,8 @@ def begin_graphics(width=640, height=480, color=format_color(0, 0, 0), title=Non
         raise
 
     # Bind to key-down and key-up events
+    _root_window.bind("<F11>", _toggle_fullscreen)
+    _root_window.bind("<Escape>", _exit_fullscreen)
     _root_window.bind("<KeyPress>", _keypress)
     _root_window.bind("<KeyRelease>", _keyrelease)
     _root_window.bind("<FocusIn>", _clear_keys)
@@ -155,17 +182,12 @@ def _destroy_window(event=None):
 
 
 def end_graphics():
-    global _root_window, _canvas, _mouse_enabled
+    global _mouse_enabled
     try:
-        try:
-            sleep(1)
-            if _root_window is not None:
-                _root_window.destroy()
-        except SystemExit as e:
-            print('Ending graphics raised an exception:', e)
+        sleep(1)
+    except SystemExit as e:
+        print('Ending graphics raised an exception:', e)
     finally:
-        _root_window = None
-        _canvas = None
         _mouse_enabled = 0
         _clear_keys()
 
