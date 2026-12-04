@@ -280,21 +280,14 @@ class PacmovEngine:
 
     def _choose_human_action(self):
         legal = self.human_state.get_legal_actions(0)
-        non_stop = [a for a in legal if a != "Stop"]
-        if self.desired_dir and self.desired_dir in non_stop:
+        # Buffered arcade turn: if desired direction is legal, take it immediately
+        if self.desired_dir and self.desired_dir in legal:
             self.last_manual_dir = self.desired_dir
             return self.desired_dir
-        if self.last_manual_dir in non_stop:
+        # Otherwise keep moving in the last direction until hitting a wall
+        if self.last_manual_dir in legal:
             return self.last_manual_dir
-        # Prevent camping/stopping on walls: auto-turn to a valid moving direction
-        if non_stop:
-            reverse_map = {"North": "South", "South": "North", "East": "West", "West": "East"}
-            rev = reverse_map.get(self.last_manual_dir)
-            turns = [a for a in non_stop if a != rev]
-            chosen = turns[0] if turns else non_stop[0]
-            self.last_manual_dir = chosen
-            return chosen
-        return legal[0]
+        return "Stop" if "Stop" in legal else legal[0]
 
     def _step_vs(self):
         now = time.time()
@@ -845,7 +838,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <canvas id="board-human" class="board-cv"></canvas>
           <div id="intro-human" class="vs-intro">
             <div class="role">TÚ JUEGAS AQUÍ</div>
-            <div class="sub">Controla con Flechas o WASD · No te quedes quieto</div>
+            <div class="sub">Controla con Flechas o WASD · Fantasmas persecutores</div>
             <div id="cd-human" class="num">3</div>
           </div>
         </div>
@@ -999,15 +992,22 @@ async function postCmd(payload) {
   } catch (e) {}
 }
 
-function toggleMode() { postCmd({ cmd: 'toggle_vs' }); }
-function toggleHeat() { postCmd({ cmd: 'toggle_heatmap' }); }
-function togglePause() { postCmd({ cmd: 'toggle_pause' }); }
-function restartGame() { postCmd({ cmd: 'restart' }); }
-function newGenerativeMaze() { postCmd({ cmd: 'layout', value: 'generative' }); }
-function changeLayout(val) { postCmd({ cmd: 'layout', value: val }); }
+function blurActive() {
+  if (document.activeElement && document.activeElement !== document.body) {
+    document.activeElement.blur();
+  }
+}
+
+function toggleMode() { blurActive(); postCmd({ cmd: 'toggle_vs' }); }
+function toggleHeat() { blurActive(); postCmd({ cmd: 'toggle_heatmap' }); }
+function togglePause() { blurActive(); postCmd({ cmd: 'toggle_pause' }); }
+function restartGame() { blurActive(); postCmd({ cmd: 'restart' }); }
+function newGenerativeMaze() { blurActive(); postCmd({ cmd: 'layout', value: 'generative' }); }
+function changeLayout(val) { blurActive(); postCmd({ cmd: 'layout', value: val }); }
 function setSpeed(val) {
   document.getElementById('lbl-speed').textContent = val + '×';
   postCmd({ cmd: 'tps', value: Number(val) });
+  blurActive();
 }
 function toggleFullscreen() {
   if (!document.fullscreenElement) {
