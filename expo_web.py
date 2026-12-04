@@ -234,13 +234,14 @@ class PacmovEngine:
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
 
         if self.vs_mode:
-            self.human_ghosts = [ghost_agents.RandomGhost(i + 1) for i in range(lay.get_num_ghosts())]
+            # Human faces pursuing DirectionalGhosts; Pacmov keeps RandomGhosts
+            self.human_ghosts = [ghost_agents.DirectionalGhost(i + 1) for i in range(lay.get_num_ghosts())]
             hgame = self.rules.new_game(lay, self.agent, self.human_ghosts, text_display.NullGraphics(), True, False)
             self.human_state = hgame.state
             hpx, hpy = self.human_state.get_pacman_position()
             self.prev_human_pacman = [float(hpx), float(hpy)]
             self.prev_human_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.human_state.get_ghost_states()]
-            self.countdown_until = time.time() + 2.5
+            self.countdown_until = time.time() + 2.8
         else:
             self.human_state = None
             self.human_ghosts = []
@@ -279,12 +280,21 @@ class PacmovEngine:
 
     def _choose_human_action(self):
         legal = self.human_state.get_legal_actions(0)
-        if self.desired_dir and self.desired_dir in legal:
+        non_stop = [a for a in legal if a != "Stop"]
+        if self.desired_dir and self.desired_dir in non_stop:
             self.last_manual_dir = self.desired_dir
             return self.desired_dir
-        if self.last_manual_dir in legal:
+        if self.last_manual_dir in non_stop:
             return self.last_manual_dir
-        return "Stop" if "Stop" in legal else legal[0]
+        # Prevent camping/stopping on walls: auto-turn to a valid moving direction
+        if non_stop:
+            reverse_map = {"North": "South", "South": "North", "East": "West", "West": "East"}
+            rev = reverse_map.get(self.last_manual_dir)
+            turns = [a for a in non_stop if a != rev]
+            chosen = turns[0] if turns else non_stop[0]
+            self.last_manual_dir = chosen
+            return chosen
+        return legal[0]
 
     def _step_vs(self):
         now = time.time()
@@ -334,6 +344,10 @@ class PacmovEngine:
         self.last_tick_time = time.time()
 
         # 3. Check 1v1 Match Winner
+        # Rules:
+        # - Human dies while AI is still alive -> immediate AI win.
+        # - AI dies -> Human keeps playing (wins if clears map; if Human also dies later, higher score wins).
+        # - Either clears the map -> immediate win for that side.
         h_win, h_lose = self.human_state.is_win(), self.human_state.is_lose()
         a_win, a_lose = self.state.is_win(), self.state.is_lose()
         h_score = int(self.human_state.get_score())
@@ -349,7 +363,11 @@ class PacmovEngine:
             self.sfx["lose"] += 1
             self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV! ({a_score} vs {h_score})"}
             self.banner_until = time.time() + 2.6
-        elif (h_win or h_lose) and (a_win or a_lose):
+        elif h_lose and not a_lose:
+            self.vs_ai_wins += 1
+            self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV! (Humano eliminado · {a_score} vs {h_score})"}
+            self.banner_until = time.time() + 2.6
+        elif h_lose and a_lose:
             if h_score > a_score:
                 self.vs_human_wins += 1
                 self.sfx["win"] += 1
@@ -654,14 +672,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
   body.vs #vs-wrap { display: grid; }
   .vs-pane {
     display: flex; flex-direction: column; background: #000000;
-    min-width: 0; min-height: 0; overflow: hidden;
+    min-width: 0; min-height: 0; overflow: hidden; position: relative;
   }
+  .vs-pane.human .vs-hdr { border-top: 3px solid var(--yellow); }
+  .vs-pane.ai .vs-hdr { border-top: 3px solid var(--acc); }
   .vs-hdr {
-    height: 40px; flex: none; background: var(--layer); border-bottom: 1px solid var(--line);
+    height: 44px; flex: none; background: var(--layer); border-bottom: 1px solid var(--line);
     display: flex; align-items: center; justify-content: space-between;
     padding: 0 16px; font-size: 13px;
   }
-  .vs-hdr .who { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .vs-hdr .who { font-weight: 600; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .vs-pane.human .who > span:first-child { color: var(--yellow); }
+  .vs-pane.ai .who > span:first-child { color: var(--acc-hi); }
   .vs-hdr .tag { font-size: 11px; font-weight: 400; color: var(--muted); padding: 2px 6px; border: 1px solid var(--line); }
   .vs-hdr .meta { display: flex; align-items: center; gap: 16px; font-variant-numeric: tabular-nums; }
   .vs-hdr .sc { color: var(--yellow); font-weight: 600; font-size: 15px; }
@@ -670,7 +692,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .vs-hdr .st-win { color: var(--ok); font-weight: 600; font-size: 12px; }
   .vs-body {
     flex: 1; display: flex; align-items: center; justify-content: center;
-    padding: 10px; min-height: 0; overflow: hidden;
+    padding: 10px; min-height: 0; overflow: hidden; position: relative;
+  }
+  .vs-intro {
+    position: absolute; inset: 0; display: none; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    background: rgba(11, 11, 11, 0.82); z-index: 8; pointer-events: none; padding: 24px;
+  }
+  .vs-intro.show { display: flex; }
+  .vs-intro .role { font-size: 32px; font-weight: 600; letter-spacing: .5px; margin-bottom: 6px; }
+  .vs-pane.human .vs-intro .role { color: var(--yellow); }
+  .vs-pane.ai .vs-intro .role { color: var(--acc-hi); }
+  .vs-intro .sub { font-size: 14px; color: var(--ink); margin-bottom: 16px; }
+  .vs-intro .num {
+    font-size: 56px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: #fff; padding: 6px 24px; border: 1px solid var(--line); background: var(--layer);
   }
   canvas.board-cv { display: block; background: #000000; }
 
@@ -796,34 +832,43 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <canvas id="board" class="board-cv"></canvas>
     </div>
     <div id="vs-wrap">
-      <div class="vs-pane">
+      <div class="vs-pane human">
         <div class="vs-hdr">
-          <div class="who"><span>HUMANO</span><span class="tag">Flechas / WASD</span></div>
+          <div class="who"><span>TÚ · HUMANO (IZQUIERDA)</span><span class="tag">Flechas / WASD · Fantasmas persecutores</span></div>
           <div class="meta">
             <span id="h-status"></span>
-            <span id="h-food" class="fl">Comida: 0</span>
+            <span id="h-food" class="fl">Puntos: 0</span>
             <span id="h-score" class="sc">0 pts</span>
           </div>
         </div>
         <div class="vs-body" id="body-human">
           <canvas id="board-human" class="board-cv"></canvas>
+          <div id="intro-human" class="vs-intro">
+            <div class="role">TÚ JUEGAS AQUÍ</div>
+            <div class="sub">Controla con Flechas o WASD · No te quedes quieto</div>
+            <div id="cd-human" class="num">3</div>
+          </div>
         </div>
       </div>
-      <div class="vs-pane">
+      <div class="vs-pane ai">
         <div class="vs-hdr">
-          <div class="who"><span>PACMOV</span><span class="tag">IA Markov · P+0.5P²+0.25P³</span></div>
+          <div class="who"><span>PACMOV · IA MARKOV (DERECHA)</span><span class="tag">P + 0.5P² + 0.25P³</span></div>
           <div class="meta">
             <span id="a-status"></span>
-            <span id="a-food" class="fl">Comida: 0</span>
+            <span id="a-food" class="fl">Puntos: 0</span>
             <span id="a-score" class="sc">0 pts</span>
           </div>
         </div>
         <div class="vs-body" id="body-ai">
           <canvas id="board-ai" class="board-cv"></canvas>
+          <div id="intro-ai" class="vs-intro">
+            <div class="role">PACMOV (IA MARKOV)</div>
+            <div class="sub">Agente autónomo · Cadenas de Markov + BFS</div>
+            <div id="cd-ai" class="num">3</div>
+          </div>
         </div>
       </div>
     </div>
-    <div id="countdown"></div>
     <div id="banner" class="banner"></div>
   </div>
 
@@ -1082,12 +1127,12 @@ function updateUI(d) {
     as.className = d.ai_status === 'lose' ? 'st-dead' : 'st-win';
   }
 
-  const cd = document.getElementById('countdown');
-  if (d.vs_mode && d.countdown > 0 && !d.banner) {
-    cd.textContent = d.countdown;
-    cd.className = 'show';
-  } else {
-    cd.className = '';
+  const showIntro = !!(d.vs_mode && d.countdown > 0 && !d.banner);
+  document.getElementById('intro-human').classList.toggle('show', showIntro);
+  document.getElementById('intro-ai').classList.toggle('show', showIntro);
+  if (showIntro) {
+    document.getElementById('cd-human').textContent = d.countdown;
+    document.getElementById('cd-ai').textContent = d.countdown;
   }
 
   const banner = document.getElementById('banner');
