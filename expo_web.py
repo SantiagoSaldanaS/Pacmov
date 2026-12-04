@@ -35,6 +35,89 @@ import text_display
 from markov import MarkovAgent
 
 
+class ClassicArcadeGhost(ghost_agents.GhostAgent):
+    """
+    Original 1980 Pac-Man ghost personalities with calibrated difficulty (Chase/Scatter):
+      1: Blinky (Red)    - Direct chase on Pacman's current tile.
+      2: Pinky  (Pink)   - Ambush 4 tiles ahead of Pacman's direction.
+      3: Inky   (Cyan)   - Flank using Blinky's vector mirrored through 2 tiles ahead of Pacman.
+      4: Clyde  (Orange) - Chases when distance > 8, retreats to SW corner when close.
+    """
+    DIR_VECS = {
+        "North": (0, 1), "South": (0, -1), "East": (1, 0), "West": (-1, 0), "Stop": (0, 0)
+    }
+
+    def __init__(self, index, chase_prob=0.55):
+        super().__init__(index)
+        self.chase_prob = chase_prob
+        self.steps = 0
+
+    def _target_tile(self, state, pos, width, height):
+        px, py = state.get_pacman_position()
+        pdir = state.get_pacman_state().get_direction()
+        dx, dy = self.DIR_VECS.get(pdir, (0, 0))
+
+        # Classic Chase (18 ticks) / Scatter (6 ticks) cycle for fair arcade pacing
+        scatter = (self.steps % 24) >= 18
+        role = (self.index - 1) % 4
+        if scatter:
+            corners = [(width - 2, height - 2), (1, height - 2), (width - 2, 1), (1, 1)]
+            return corners[role]
+
+        if role == 0:  # Blinky: direct chase
+            return (px, py)
+        if role == 1:  # Pinky: 4 tiles ahead of Pacman
+            return (px + 4 * dx, py + 4 * dy)
+        if role == 2:  # Inky: flank using Blinky's position
+            ax, ay = px + 2 * dx, py + 2 * dy
+            ghosts = state.get_ghost_states()
+            bx, by = ghosts[0].get_position() if ghosts else (px, py)
+            return (2 * ax - bx, 2 * ay - by)
+        # Clyde: chase if far (> 8), retreat to bottom-left corner if close
+        dist = abs(pos[0] - px) + abs(pos[1] - py)
+        return (px, py) if dist > 8 else (1, 1)
+
+    def get_distribution(self, state):
+        import util
+        from game import Actions
+        self.steps += 1
+        ghost_state = state.get_ghost_state(self.index)
+        legal = state.get_legal_actions(self.index)
+        pos = state.get_position() if hasattr(state, 'get_position') else ghost_state.get_position()
+        is_scared = ghost_state.scared_timer > 0
+
+        # Avoid immediate 180-degree reversal unless forced (classic arcade rule)
+        rev = Actions.reverse_direction(ghost_state.configuration.direction)
+        non_rev = [a for a in legal if a != rev]
+        candidates = non_rev if non_rev else legal
+
+        walls = state.get_walls()
+        if is_scared:
+            target = state.get_pacman_position()
+            choose_prob = 0.70
+        else:
+            target = self._target_tile(state, pos, walls.width, walls.height)
+            choose_prob = self.chase_prob
+
+        speed = 0.5 if is_scared else 1.0
+        dists = []
+        for a in candidates:
+            vx, vy = Actions.direction_to_vector(a, speed)
+            nx, ny = pos[0] + vx, pos[1] + vy
+            dists.append(abs(nx - target[0]) + abs(ny - target[1]))
+
+        best_val = max(dists) if is_scared else min(dists)
+        best_actions = [a for a, d in zip(candidates, dists) if d == best_val]
+
+        dist = util.Counter()
+        for a in best_actions:
+            dist[a] += choose_prob / len(best_actions)
+        for a in candidates:
+            dist[a] += (1.0 - choose_prob) / len(candidates)
+        dist.normalize()
+        return dist
+
+
 def generate_procedural_layout(width=23, height=17, num_ghosts=4):
     """Generate a symmetric, braided (no dead-ends), 100% connected CS188 Pac-Man layout."""
     mid_x = width // 2
@@ -164,6 +247,7 @@ class PacmovEngine:
         self.solo_tps = float(tps)
         self.paused = False
         self.vs_mode = False
+        self.ai_arcade_ghosts = False
         self.desired_dir = None
         self.last_manual_dir = "Stop"
         self.show_heatmap = True
@@ -217,7 +301,10 @@ class PacmovEngine:
         if rebuild_agent:
             self.agent = MarkovAgent()
 
-        self.ghosts = [ghost_agents.RandomGhost(i + 1) for i in range(lay.get_num_ghosts())]
+        if self.ai_arcade_ghosts:
+            self.ghosts = [ClassicArcadeGhost(i + 1, chase_prob=0.55) for i in range(lay.get_num_ghosts())]
+        else:
+            self.ghosts = [ghost_agents.RandomGhost(i + 1) for i in range(lay.get_num_ghosts())]
         game = self.rules.new_game(lay, self.agent, self.ghosts, text_display.NullGraphics(), True, False)
         self.state = game.state
 
@@ -234,8 +321,8 @@ class PacmovEngine:
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
 
         if self.vs_mode:
-            # Human faces pursuing DirectionalGhosts; Pacmov keeps RandomGhosts
-            self.human_ghosts = [ghost_agents.DirectionalGhost(i + 1) for i in range(lay.get_num_ghosts())]
+            # Human always faces classic Blinky/Pinky/Inky/Clyde with calibrated difficulty (0.55)
+            self.human_ghosts = [ClassicArcadeGhost(i + 1, chase_prob=0.55) for i in range(lay.get_num_ghosts())]
             hgame = self.rules.new_game(lay, self.agent, self.human_ghosts, text_display.NullGraphics(), True, False)
             self.human_state = hgame.state
             hpx, hpy = self.human_state.get_pacman_position()
@@ -263,6 +350,12 @@ class PacmovEngine:
                 self.tps = 6.0
             else:
                 self.tps = self.solo_tps
+            self._reset_game(rebuild_agent=False)
+
+    def toggle_ai_ghosts(self):
+        with self.lock:
+            self.ai_arcade_ghosts = not self.ai_arcade_ghosts
+            self.banner = None
             self._reset_game(rebuild_agent=False)
 
     def set_layout(self, name):
@@ -556,6 +649,7 @@ class PacmovEngine:
                 "ai_status": ai_status,
                 "paused": self.paused,
                 "vs_mode": self.vs_mode,
+                "ai_arcade_ghosts": self.ai_arcade_ghosts,
                 "countdown": countdown,
                 "human": human_payload,
                 "vs_stats": {
@@ -827,7 +921,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div id="vs-wrap">
       <div class="vs-pane human">
         <div class="vs-hdr">
-          <div class="who"><span>TÚ · HUMANO (IZQUIERDA)</span><span class="tag">Flechas / WASD · Fantasmas persecutores</span></div>
+          <div class="who"><span>TÚ · HUMANO (IZQUIERDA)</span><span class="tag">Flechas / WASD · Blinky/Pinky/Inky/Clyde</span></div>
           <div class="meta">
             <span id="h-status"></span>
             <span id="h-food" class="fl">Puntos: 0</span>
@@ -838,14 +932,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <canvas id="board-human" class="board-cv"></canvas>
           <div id="intro-human" class="vs-intro">
             <div class="role">TÚ JUEGAS AQUÍ</div>
-            <div class="sub">Controla con Flechas o WASD · Fantasmas persecutores</div>
+            <div class="sub">Flechas o WASD · Fantasmas Arcade (Blinky, Pinky, Inky, Clyde)</div>
             <div id="cd-human" class="num">3</div>
           </div>
         </div>
       </div>
       <div class="vs-pane ai">
         <div class="vs-hdr">
-          <div class="who"><span>PACMOV · IA MARKOV (DERECHA)</span><span class="tag">P + 0.5P² + 0.25P³</span></div>
+          <div class="who"><span>PACMOV · IA MARKOV (DERECHA)</span><span id="ai-ghost-tag" class="tag">Fantasmas: Aleatorios</span></div>
           <div class="meta">
             <span id="a-status"></span>
             <span id="a-food" class="fl">Puntos: 0</span>
@@ -885,6 +979,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <span>Mejor puntaje</span><span id="st-best">0</span>
         <span>Puntaje promedio</span><span id="st-avg">0</span>
         <span>Modo de control</span><span id="st-mode">IA Markov</span>
+        <span>Fantasmas (Pacmov)</span><span id="st-ghosts">Aleatorios</span>
       </div>
     </section>
 
@@ -912,6 +1007,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="ctrl">
     <button id="btn-pause" onclick="togglePause()">Pausa (Espacio)</button>
     <button id="btn-mode" onclick="toggleMode()">Modo 1v1: Humano vs IA (M)</button>
+    <button id="btn-ghosts" onclick="toggleAiGhosts()">Fantasmas IA: Aleatorios (F)</button>
     <button id="btn-heat" class="on" onclick="toggleHeat()">Mapa de riesgo (H)</button>
     <button id="btn-audio" class="on" onclick="toggleAudio()">Audio: ON (V)</button>
     <button onclick="restartGame()">Reiniciar (R)</button>
@@ -929,7 +1025,8 @@ const soloWrap = document.getElementById('solo-wrap');
 const bodyHuman = document.getElementById('body-human');
 const bodyAi = document.getElementById('body-ai');
 
-const GHOST_COLORS = ['#0033ff', '#ff6600', '#00d9c0', '#ffaa00'];
+// Original 1980 arcade colors: Blinky (Red), Pinky (Pink), Inky (Cyan), Clyde (Orange)
+const GHOST_COLORS = ['#ff0000', '#ffb8ff', '#00ffff', '#ffb852'];
 const WALL_RADIUS = 0.15;
 
 const wallCaches = {};
@@ -999,6 +1096,7 @@ function blurActive() {
 }
 
 function toggleMode() { blurActive(); postCmd({ cmd: 'toggle_vs' }); }
+function toggleAiGhosts() { blurActive(); postCmd({ cmd: 'toggle_ai_ghosts' }); }
 function toggleHeat() { blurActive(); postCmd({ cmd: 'toggle_heatmap' }); }
 function togglePause() { blurActive(); postCmd({ cmd: 'toggle_pause' }); }
 function restartGame() { blurActive(); postCmd({ cmd: 'restart' }); }
@@ -1020,6 +1118,7 @@ function toggleFullscreen() {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'h' || e.key === 'H') { toggleHeat(); return; }
   if (e.key === 'm' || e.key === 'M') { toggleMode(); return; }
+  if (e.key === 'f' || e.key === 'F') { toggleAiGhosts(); return; }
   if (e.key === 'r' || e.key === 'R') { restartGame(); return; }
   if (e.key === 'g' || e.key === 'G') { newGenerativeMaze(); return; }
   if (e.key === 'v' || e.key === 'V') { toggleAudio(); return; }
@@ -1081,6 +1180,20 @@ function updateUI(d) {
   document.getElementById('st-best').textContent = d.stats.best_score;
   document.getElementById('st-avg').textContent = d.stats.avg_score;
   document.getElementById('st-mode').textContent = d.vs_mode ? '1v1 Split-Screen' : 'IA Markov';
+  document.getElementById('st-ghosts').textContent = d.ai_arcade_ghosts ? 'Arcade Reales' : 'Aleatorios';
+
+  const btnGhosts = document.getElementById('btn-ghosts');
+  if (d.ai_arcade_ghosts) {
+    btnGhosts.textContent = 'Fantasmas IA: Reales (F)';
+    btnGhosts.className = 'warn';
+  } else {
+    btnGhosts.textContent = 'Fantasmas IA: Aleatorios (F)';
+    btnGhosts.className = '';
+  }
+  const aiGhostTag = document.getElementById('ai-ghost-tag');
+  if (aiGhostTag) {
+    aiGhostTag.textContent = d.ai_arcade_ghosts ? 'Fantasmas: Arcade Reales' : 'Fantasmas: Aleatorios';
+  }
 
   const rng = document.getElementById('rng-speed');
   if (Math.round(d.tps) !== Number(rng.value)) {
@@ -1417,6 +1530,8 @@ def make_handler(engine: PacmovEngine):
                 cmd = msg.get("cmd")
                 if cmd == "toggle_vs":
                     engine.toggle_vs_mode()
+                elif cmd == "toggle_ai_ghosts":
+                    engine.toggle_ai_ghosts()
                 elif cmd == "restart":
                     engine.restart()
                 elif cmd == "layout":
