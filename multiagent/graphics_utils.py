@@ -308,7 +308,7 @@ def draw_risk_heatmap(cells, grid_width, grid_height, decision_cells=None):
 
 
 def _destroy_window(event=None):
-    sys.exit(0)
+    os._exit(0)
 #    global _root_window
 #    _root_window.destroy()
 #    _root_window = None
