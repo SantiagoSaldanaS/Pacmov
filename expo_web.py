@@ -49,6 +49,7 @@ class PacmovEngine:
         self.losses = 0
         self.total_score = 0.0
         self.best_score = -999999
+        self.sfx = {"start": 0, "chomp": 0, "capsule": 0, "eatghost": 0, "win": 0, "lose": 0}
 
         self.tick_id = 0
         self.last_tick_time = time.time()
@@ -96,6 +97,7 @@ class PacmovEngine:
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
         self.last_manual_dir = "Stop"
         self.desired_dir = None
+        self.sfx["start"] += 1
         self.tick_id += 1
         self.last_tick_time = time.time()
 
@@ -133,6 +135,9 @@ class PacmovEngine:
         px, py = self.state.get_pacman_position()
         self.prev_pacman = [float(px), float(py)]
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
+        prev_food_cnt = self.state.get_num_food()
+        prev_cap_cnt = len(self.state.get_capsules())
+        prev_score = self.state.get_score()
 
         # 1. Pacman move
         action = self._choose_pacman_action()
@@ -146,6 +151,14 @@ class PacmovEngine:
                 g_action = ghost.get_action(self.state)
                 self.state = self.state.generate_successor(idx, g_action)
 
+        # Detect sound events
+        if len(self.state.get_capsules()) < prev_cap_cnt:
+            self.sfx["capsule"] += 1
+        elif self.state.get_num_food() < prev_food_cnt:
+            self.sfx["chomp"] += 1
+        if (self.state.get_score() - prev_score) >= 180 and not self.state.is_win():
+            self.sfx["eatghost"] += 1
+
         self.tick_id += 1
         self.last_tick_time = time.time()
 
@@ -158,9 +171,11 @@ class PacmovEngine:
                 self.best_score = score
             if self.state.is_win():
                 self.wins += 1
+                self.sfx["win"] += 1
                 self.banner = {"type": "win", "text": f"¡VICTORIA! +{int(score)} pts"}
             else:
                 self.losses += 1
+                self.sfx["lose"] += 1
                 self.banner = {"type": "lose", "text": f"FIN DE PARTIDA · {int(score)} pts"}
             self.banner_until = time.time() + 1.4
 
@@ -255,6 +270,7 @@ class PacmovEngine:
                 "manual": self.manual_mode,
                 "heatmap": self.show_heatmap,
                 "banner": self.banner,
+                "sfx": dict(self.sfx),
                 "stats": {
                     "game": self.games_completed + 1,
                     "completed": self.games_completed,
@@ -388,6 +404,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <div class="btn-group">
       <button id="btn-mode" onclick="toggleMode()">🤖 Modo: IA MARKOV (M)</button>
       <button id="btn-heat" class="active-heat" onclick="toggleHeat()">🔥 Mapa Riesgo (H)</button>
+      <button id="btn-audio" class="active-ai" onclick="toggleAudio()">🔊 Audio: ON (V)</button>
       <button id="btn-pause" onclick="togglePause()">⏸ Pausa (Espacio)</button>
       <button onclick="restartGame()">🔄 Reiniciar (R)</button>
       <select id="sel-layout" onchange="changeLayout(this.value)">
@@ -426,6 +443,49 @@ let lastTick = -1;
 let tickStartMs = performance.now();
 let tickDurationMs = 100;
 
+// Classic Pac-Man audio engine
+let audioEnabled = true;
+let lastSfx = null;
+let lastChompMs = 0;
+const SFX = {
+  start: new Audio('/sounds/pacman_beginning.wav'),
+  chomp: new Audio('/sounds/pacman_chomp.wav'),
+  capsule: new Audio('/sounds/pacman_eatfruit.wav'),
+  eatghost: new Audio('/sounds/pacman_eatghost.wav'),
+  win: new Audio('/sounds/pacman_extrapac.wav'),
+  lose: new Audio('/sounds/pacman_death.wav'),
+};
+Object.values(SFX).forEach(a => { a.preload = 'auto'; a.volume = 0.55; });
+SFX.chomp.volume = 0.35;
+
+function playSound(name) {
+  if (!audioEnabled || !SFX[name]) return;
+  const now = performance.now();
+  if (name === 'chomp') {
+    if (now - lastChompMs < 240) return;
+    lastChompMs = now;
+  }
+  try {
+    const snd = SFX[name];
+    snd.currentTime = 0;
+    snd.play().catch(() => {});
+  } catch (e) {}
+}
+
+function toggleAudio() {
+  audioEnabled = !audioEnabled;
+  const btn = document.getElementById('btn-audio');
+  if (audioEnabled) {
+    btn.textContent = '🔊 Audio: ON (V)';
+    btn.className = 'active-ai';
+    playSound('capsule');
+  } else {
+    btn.textContent = '🔇 Audio: OFF (V)';
+    btn.className = '';
+    Object.values(SFX).forEach(a => { try { a.pause(); a.currentTime = 0; } catch (e) {} });
+  }
+}
+
 async function postCmd(payload) {
   try {
     await fetch('/api/cmd', {
@@ -457,6 +517,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'h' || e.key === 'H') { toggleHeat(); return; }
   if (e.key === 'm' || e.key === 'M') { toggleMode(); return; }
   if (e.key === 'r' || e.key === 'R') { restartGame(); return; }
+  if (e.key === 'v' || e.key === 'V') { toggleAudio(); return; }
   if (e.code === 'Space') { e.preventDefault(); togglePause(); return; }
   if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return; }
 
@@ -485,6 +546,17 @@ async function pollState() {
       tickDurationMs = Math.max(30, 1000 / Math.max(1, data.tps));
     }
     state = data;
+    if (data.sfx) {
+      if (lastSfx) {
+        if (data.sfx.win > lastSfx.win) playSound('win');
+        else if (data.sfx.lose > lastSfx.lose) playSound('lose');
+        else if (data.sfx.start > lastSfx.start) playSound('start');
+        else if (data.sfx.eatghost > lastSfx.eatghost) playSound('eatghost');
+        else if (data.sfx.capsule > lastSfx.capsule) playSound('capsule');
+        else if (data.sfx.chomp > lastSfx.chomp) playSound('chomp');
+      }
+      lastSfx = { ...data.sfx };
+    }
     updateUI(data);
   } catch (e) {
   } finally {
@@ -819,6 +891,20 @@ def make_handler(engine: PacmovEngine):
                 self.wfile.write(body)
             elif self.path.startswith("/api/state"):
                 self._send_json(engine.get_snapshot())
+            elif self.path.startswith("/sounds/"):
+                fname = os.path.basename(self.path.split("?")[0])
+                fpath = os.path.join(ROOT_DIR, "sounds", fname)
+                if os.path.isfile(fpath) and fname.endswith(".wav"):
+                    with open(fpath, "rb") as f:
+                        data = f.read()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Cache-Control", "public, max-age=86400")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_error(404)
             else:
                 self.send_error(404)
 
