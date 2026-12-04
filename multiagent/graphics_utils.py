@@ -303,17 +303,25 @@ def draw_risk_heatmap(cells, grid_width, grid_height, decision_cells=None):
                 _canvas.tag_lower('risk_heatmap')
                 _canvas.tag_raise('risk_heatmap', 'bg_rect')
             if decision_cells:
+                pad = grid_size * 0.42
                 for (gx, gy, is_best) in decision_cells:
                     cx = (gx + 1) * grid_size
                     cy = (grid_height - gy) * grid_size
-                    r = grid_size * (0.28 if is_best else 0.16)
-                    col = '#22c55e' if is_best else '#64748b'
-                    _canvas.create_oval(
-                        cx - r, cy - r, cx + r, cy + r,
-                        outline=col, width=2 if is_best else 1,
-                        fill='#22c55e' if is_best else '',
-                        tags='decision_overlay'
-                    )
+                    if is_best:
+                        _canvas.create_rectangle(
+                            cx - pad, cy - pad, cx + pad, cy + pad,
+                            outline='#22c55e', width=2, fill='',
+                            tags='decision_overlay'
+                        )
+                    else:
+                        _canvas.create_rectangle(
+                            cx - pad * 0.65, cy - pad * 0.65, cx + pad * 0.65, cy + pad * 0.65,
+                            outline='#475569', width=1, fill='',
+                            tags='decision_overlay'
+                        )
+                if _canvas.find_withtag('bg_rect'):
+                    _canvas.tag_lower('decision_overlay')
+                    _canvas.tag_raise('decision_overlay', 'bg_rect')
         update_kiosk_hud()
     except Exception:
         pass
