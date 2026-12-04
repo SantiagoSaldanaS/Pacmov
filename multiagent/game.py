@@ -356,11 +356,12 @@ class Actions:
         if (abs(x - x_int) + abs(y - y_int)) > Actions.TOLERANCE:
             return [config.get_direction()]
 
+        x_int = x_int % walls.width
         for direction, vec in Actions._directions_as_list:
             dx, dy = vec
             next_y = y_int + dy
-            next_x = x_int + dx
-            if not walls[next_x][next_y]:
+            next_x = (x_int + dx) % walls.width
+            if 0 <= next_y < walls.height and not walls[next_x][next_y]:
                 possible.append(direction)
 
         return possible

@@ -47,9 +47,11 @@ class ClassicArcadeGhost(ghost_agents.GhostAgent):
         "North": (0, 1), "South": (0, -1), "East": (1, 0), "West": (-1, 0), "Stop": (0, 0)
     }
 
-    def __init__(self, index, chase_prob=0.55):
+    def __init__(self, index, chase_prob=0.55, chase_ticks=18, cycle_ticks=24):
         super().__init__(index)
         self.chase_prob = chase_prob
+        self.chase_ticks = chase_ticks
+        self.cycle_ticks = cycle_ticks
         self.steps = 0
 
     def _target_tile(self, state, pos, width, height):
@@ -57,8 +59,8 @@ class ClassicArcadeGhost(ghost_agents.GhostAgent):
         pdir = state.get_pacman_state().get_direction()
         dx, dy = self.DIR_VECS.get(pdir, (0, 0))
 
-        # Classic Chase (18 ticks) / Scatter (6 ticks) cycle for fair arcade pacing
-        scatter = (self.steps % 24) >= 18
+        # Classic Chase / Scatter cycle calibrated by difficulty
+        scatter = (self.steps % self.cycle_ticks) >= self.chase_ticks
         role = (self.index - 1) % 4
         if scatter:
             corners = [(width - 2, height - 2), (1, height - 2), (width - 2, 1), (1, 1)]
@@ -239,6 +241,14 @@ def generate_procedural_layout(width=23, height=17, num_ghosts=4):
     return layout_mod.Layout(lines)
 
 
+DIFFICULTY_CFG = {
+    "easy":   {"label": "Fácil",   "chase_prob": 0.35, "chase_ticks": 12, "cycle_ticks": 22},
+    "normal": {"label": "Normal",  "chase_prob": 0.55, "chase_ticks": 18, "cycle_ticks": 24},
+    "hard":   {"label": "Difícil", "chase_prob": 0.80, "chase_ticks": 22, "cycle_ticks": 24},
+}
+LEADERBOARD_PATH = os.path.join(ROOT_DIR, "leaderboard.json")
+
+
 class PacmovEngine:
     def __init__(self, layout_name="originalClassic", tps=10.0):
         self.lock = threading.Lock()
@@ -248,6 +258,7 @@ class PacmovEngine:
         self.paused = False
         self.vs_mode = False
         self.ai_arcade_ghosts = False
+        self.difficulty = "normal"
         self.desired_dir = None
         self.last_manual_dir = "Stop"
         self.show_heatmap = True
@@ -260,6 +271,10 @@ class PacmovEngine:
         self.vs_human_wins = 0
         self.vs_ai_wins = 0
         self.vs_ties = 0
+        self.leaderboard = []
+        self.last_match_record = None
+        self.match_seq = 0
+        self._load_leaderboard()
         self.sfx = {"start": 0, "chomp": 0, "capsule": 0, "eatghost": 0, "win": 0, "lose": 0}
 
         self.tick_id = 0
@@ -288,6 +303,74 @@ class PacmovEngine:
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
+    def _load_leaderboard(self):
+        try:
+            if os.path.isfile(LEADERBOARD_PATH):
+                with open(LEADERBOARD_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                self.vs_human_wins = int(data.get("vs_human_wins", 0))
+                self.vs_ai_wins = int(data.get("vs_ai_wins", 0))
+                self.vs_ties = int(data.get("vs_ties", 0))
+                self.leaderboard = list(data.get("entries", []))[:25]
+        except Exception:
+            pass
+
+    def _save_leaderboard(self):
+        try:
+            payload = {
+                "vs_human_wins": self.vs_human_wins,
+                "vs_ai_wins": self.vs_ai_wins,
+                "vs_ties": self.vs_ties,
+                "entries": self.leaderboard[:25],
+            }
+            tmp = LEADERBOARD_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, LEADERBOARD_PATH)
+        except Exception:
+            pass
+
+    def submit_leaderboard(self, name):
+        clean = (name or "").strip()[:16] or "Visitante"
+        with self.lock:
+            rec = self.last_match_record
+            if not rec:
+                return False
+            entry = {
+                "name": clean,
+                "score": rec["score"],
+                "ai_score": rec["ai_score"],
+                "map": rec["map"],
+                "difficulty": rec["difficulty"],
+                "result": rec["result"],
+                "ts": time.strftime("%H:%M"),
+            }
+            self.leaderboard.append(entry)
+            self.leaderboard.sort(key=lambda e: (1 if e["result"] == "WIN" else 0, e["score"]), reverse=True)
+            self.leaderboard = self.leaderboard[:25]
+            self.last_match_record = None
+            self._save_leaderboard()
+            return True
+
+    def _make_arcade_ghosts(self, count):
+        cfg = DIFFICULTY_CFG.get(self.difficulty, DIFFICULTY_CFG["normal"])
+        return [
+            ClassicArcadeGhost(
+                i + 1,
+                chase_prob=cfg["chase_prob"],
+                chase_ticks=cfg["chase_ticks"],
+                cycle_ticks=cfg["cycle_ticks"],
+            )
+            for i in range(count)
+        ]
+
+    def set_difficulty(self, level):
+        with self.lock:
+            if level in DIFFICULTY_CFG and level != self.difficulty:
+                self.difficulty = level
+                self.banner = None
+                self._reset_game(rebuild_agent=False)
+
     def _reset_game(self, rebuild_agent=False):
         if self.layout_name == "generative":
             lay = generate_procedural_layout(width=23, height=17, num_ghosts=4)
@@ -302,7 +385,7 @@ class PacmovEngine:
             self.agent = MarkovAgent()
 
         if self.ai_arcade_ghosts:
-            self.ghosts = [ClassicArcadeGhost(i + 1, chase_prob=0.55) for i in range(lay.get_num_ghosts())]
+            self.ghosts = self._make_arcade_ghosts(lay.get_num_ghosts())
         else:
             self.ghosts = [ghost_agents.RandomGhost(i + 1) for i in range(lay.get_num_ghosts())]
         game = self.rules.new_game(lay, self.agent, self.ghosts, text_display.NullGraphics(), True, False)
@@ -321,8 +404,8 @@ class PacmovEngine:
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
 
         if self.vs_mode:
-            # Human always faces classic Blinky/Pinky/Inky/Clyde with calibrated difficulty (0.55)
-            self.human_ghosts = [ClassicArcadeGhost(i + 1, chase_prob=0.55) for i in range(lay.get_num_ghosts())]
+            # Human always faces classic Blinky/Pinky/Inky/Clyde calibrated by selected difficulty
+            self.human_ghosts = self._make_arcade_ghosts(lay.get_num_ghosts())
             hgame = self.rules.new_game(lay, self.agent, self.human_ghosts, text_display.NullGraphics(), True, False)
             self.human_state = hgame.state
             hpx, hpy = self.human_state.get_pacman_position()
@@ -442,29 +525,44 @@ class PacmovEngine:
         if h_win and not a_win:
             self.vs_human_wins += 1
             self.sfx["win"] += 1
+            self.match_seq += 1
+            self.last_match_record = {"id": self.match_seq, "score": h_score, "ai_score": a_score, "map": self.layout_name, "difficulty": self.difficulty, "result": "WIN"}
+            self._save_leaderboard()
             self.banner = {"type": "win", "text": f"¡GANÓ EL HUMANO! ({h_score} vs {a_score})"}
-            self.banner_until = time.time() + 2.6
+            self.banner_until = time.time() + 3.2
         elif a_win and not h_win:
             self.vs_ai_wins += 1
             self.sfx["lose"] += 1
+            self.match_seq += 1
+            self.last_match_record = {"id": self.match_seq, "score": h_score, "ai_score": a_score, "map": self.layout_name, "difficulty": self.difficulty, "result": "LOSS"}
+            self._save_leaderboard()
             self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV! ({a_score} vs {h_score})"}
-            self.banner_until = time.time() + 2.6
+            self.banner_until = time.time() + 3.2
         elif h_lose and not a_lose:
             self.vs_ai_wins += 1
+            self.match_seq += 1
+            self.last_match_record = {"id": self.match_seq, "score": h_score, "ai_score": a_score, "map": self.layout_name, "difficulty": self.difficulty, "result": "LOSS"}
+            self._save_leaderboard()
             self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV! (Humano eliminado · {a_score} vs {h_score})"}
-            self.banner_until = time.time() + 2.6
+            self.banner_until = time.time() + 3.2
         elif h_lose and a_lose:
+            self.match_seq += 1
             if h_score > a_score:
                 self.vs_human_wins += 1
                 self.sfx["win"] += 1
+                res = "WIN"
                 self.banner = {"type": "win", "text": f"¡GANÓ EL HUMANO POR PUNTOS! ({h_score} vs {a_score})"}
             elif a_score > h_score:
                 self.vs_ai_wins += 1
+                res = "LOSS"
                 self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV POR PUNTOS! ({a_score} vs {h_score})"}
             else:
                 self.vs_ties += 1
+                res = "TIE"
                 self.banner = {"type": "win", "text": f"EMPATE ({h_score} pts)"}
-            self.banner_until = time.time() + 2.6
+            self.last_match_record = {"id": self.match_seq, "score": h_score, "ai_score": a_score, "map": self.layout_name, "difficulty": self.difficulty, "result": res}
+            self._save_leaderboard()
+            self.banner_until = time.time() + 3.2
 
     def _step_once(self):
         now = time.time()
@@ -650,6 +748,7 @@ class PacmovEngine:
                 "paused": self.paused,
                 "vs_mode": self.vs_mode,
                 "ai_arcade_ghosts": self.ai_arcade_ghosts,
+                "difficulty": self.difficulty,
                 "countdown": countdown,
                 "human": human_payload,
                 "vs_stats": {
@@ -657,6 +756,8 @@ class PacmovEngine:
                     "ai_wins": self.vs_ai_wins,
                     "ties": self.vs_ties,
                 },
+                "leaderboard": self.leaderboard[:10],
+                "pending_save": self.last_match_record,
                 "heatmap": self.show_heatmap,
                 "banner": self.banner,
                 "sfx": dict(self.sfx),
@@ -880,7 +981,57 @@ HTML_PAGE = r"""<!DOCTYPE html>
     font-size: 12px; white-space: nowrap; margin-left: 4px;
   }
   #ctrl input[type="range"] { width: 96px; accent-color: var(--acc); cursor: pointer; }
+  #ctrl select {
+    background: var(--layer-2); color: var(--ink); border: 1px solid var(--line);
+    border-radius: 0; height: 32px; padding: 0 10px; font: 400 13px "IBM Plex Sans", sans-serif;
+    cursor: pointer;
+  }
   #ctrl .v { color: var(--ink); font-weight: 600; min-width: 28px; font-variant-numeric: tabular-nums; }
+
+  /* Carbon Leaderboard Modal */
+  #lb-modal {
+    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72);
+    display: none; align-items: center; justify-content: center; z-index: 30;
+  }
+  #lb-modal.show { display: flex; }
+  .lb-box {
+    width: 560px; max-width: 94vw; max-height: 82vh; overflow: auto;
+    background: var(--layer); border: 1px solid var(--line); border-top: 3px solid var(--acc);
+  }
+  .lb-hdr {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 16px; border-bottom: 1px solid var(--line);
+  }
+  .lb-hdr h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .lb-hdr button {
+    background: transparent; color: var(--muted); border: 1px solid var(--line);
+    padding: 4px 10px; cursor: pointer; font: 400 12px "IBM Plex Sans", sans-serif;
+  }
+  .lb-hdr button:hover { color: #fff; border-color: var(--acc-hi); }
+  .lb-form {
+    display: none; gap: 8px; padding: 12px 16px; background: var(--layer-2);
+    border-bottom: 1px solid var(--line); align-items: center;
+  }
+  .lb-form.show { display: flex; }
+  .lb-form input {
+    flex: 1; height: 32px; padding: 0 10px; background: var(--layer); color: var(--ink);
+    border: 1px solid var(--line); font: 400 13px "IBM Plex Sans", sans-serif; outline: none;
+  }
+  .lb-form input:focus { border-color: var(--acc-hi); }
+  .lb-form button {
+    height: 32px; padding: 0 14px; background: var(--acc); color: #fff; border: 0;
+    font: 500 13px "IBM Plex Sans", sans-serif; cursor: pointer;
+  }
+  .lb-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .lb-table th {
+    background: var(--layer-2); color: var(--muted); font-weight: 500; font-size: 11px;
+    text-transform: uppercase; letter-spacing: .4px; padding: 8px 12px; text-align: left;
+  }
+  .lb-table td { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .lb-table td.num, .lb-table th.num { text-align: right; }
+  .lb-table .res-win { color: var(--ok); font-weight: 600; }
+  .lb-table .res-loss { color: var(--err); }
+  .lb-empty { padding: 24px 16px; text-align: center; color: var(--muted); font-size: 13px; }
 
   @media (max-width: 1024px) {
     #side { width: 270px; }
@@ -1008,13 +1159,36 @@ HTML_PAGE = r"""<!DOCTYPE html>
     <button id="btn-pause" onclick="togglePause()">Pausa (Espacio)</button>
     <button id="btn-mode" onclick="toggleMode()">Modo 1v1: Humano vs IA (M)</button>
     <button id="btn-ghosts" onclick="toggleAiGhosts()">Fantasmas IA: Aleatorios (F)</button>
+    <label>Dificultad
+      <select id="sel-diff" onchange="setDifficulty(this.value)">
+        <option value="easy">Fácil</option>
+        <option value="normal" selected>Normal</option>
+        <option value="hard">Difícil</option>
+      </select>
+    </label>
     <button id="btn-heat" class="on" onclick="toggleHeat()">Mapa de riesgo (H)</button>
     <button id="btn-audio" class="on" onclick="toggleAudio()">Audio: ON (V)</button>
+    <button onclick="openLeaderboard()">Leaderboard (L)</button>
     <button onclick="restartGame()">Reiniciar (R)</button>
     <label>Velocidad
       <input id="rng-speed" type="range" min="3" max="25" value="10" oninput="setSpeed(this.value)" />
       <span id="lbl-speed" class="v">10×</span>
     </label>
+  </div>
+
+  <div id="lb-modal" onclick="if(event.target===this) closeLeaderboard()">
+    <div class="lb-box">
+      <div class="lb-hdr">
+        <h2>Leaderboard Expo · 1v1</h2>
+        <button onclick="closeLeaderboard()">Cerrar (Esc)</button>
+      </div>
+      <div id="lb-save-form" class="lb-form">
+        <span id="lb-save-label" style="font-size:12px;color:var(--yellow);white-space:nowrap">Guardar puntaje:</span>
+        <input id="lb-name" type="text" maxlength="16" placeholder="Tu nombre o iniciales..." onkeydown="if(event.key==='Enter') submitScore()" />
+        <button onclick="submitScore()">Guardar</button>
+      </div>
+      <div id="lb-content"></div>
+    </div>
   </div>
 
 <script>
@@ -1097,7 +1271,47 @@ function blurActive() {
 
 function toggleMode() { blurActive(); postCmd({ cmd: 'toggle_vs' }); }
 function toggleAiGhosts() { blurActive(); postCmd({ cmd: 'toggle_ai_ghosts' }); }
+function setDifficulty(val) { blurActive(); postCmd({ cmd: 'difficulty', value: val }); }
 function toggleHeat() { blurActive(); postCmd({ cmd: 'toggle_heatmap' }); }
+
+let lbOpen = false;
+function openLeaderboard() {
+  blurActive();
+  lbOpen = true;
+  document.getElementById('lb-modal').classList.add('show');
+  if (state) renderLeaderboard(state);
+}
+function closeLeaderboard() {
+  lbOpen = false;
+  document.getElementById('lb-modal').classList.remove('show');
+  blurActive();
+}
+async function submitScore() {
+  const inp = document.getElementById('lb-name');
+  const name = inp.value.trim() || 'Visitante';
+  await postCmd({ cmd: 'save_score', value: name });
+  inp.value = '';
+  pollState();
+}
+function renderLeaderboard(d) {
+  const form = document.getElementById('lb-save-form');
+  if (d.pending_save) {
+    form.classList.add('show');
+    document.getElementById('lb-save-label').textContent = `Último duelo (${d.pending_save.score} pts · ${d.pending_save.result}):`;
+  } else {
+    form.classList.remove('show');
+  }
+  const el = document.getElementById('lb-content');
+  const rows = d.leaderboard || [];
+  if (!rows.length) {
+    el.innerHTML = '<div class="lb-empty">Aún no hay puntajes guardados. Juega un 1v1 (tecla M) y registra tu nombre aquí.</div>';
+    return;
+  }
+  const diffLabel = { easy: 'Fácil', normal: 'Normal', hard: 'Difícil' };
+  el.innerHTML = `<table class="lb-table"><thead><tr><th>#</th><th>Jugador</th><th>Mapa</th><th>Dif.</th><th>Res.</th><th class="num">Score</th></tr></thead><tbody>` +
+    rows.map((r, i) => `<tr><td>${i + 1}</td><td><b>${r.name.replace(/</g,'&lt;')}</b></td><td>${r.map}</td><td>${diffLabel[r.difficulty] || r.difficulty}</td><td class="${r.result==='WIN'?'res-win':'res-loss'}">${r.result}</td><td class="num">${r.score}</td></tr>`).join('') +
+    `</tbody></table>`;
+}
 function togglePause() { blurActive(); postCmd({ cmd: 'toggle_pause' }); }
 function restartGame() { blurActive(); postCmd({ cmd: 'restart' }); }
 function newGenerativeMaze() { blurActive(); postCmd({ cmd: 'layout', value: 'generative' }); }
@@ -1116,6 +1330,12 @@ function toggleFullscreen() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (document.activeElement && document.activeElement.tagName === 'INPUT') {
+    if (e.key === 'Escape') closeLeaderboard();
+    return;
+  }
+  if (e.key === 'Escape' && lbOpen) { closeLeaderboard(); return; }
+  if (e.key === 'l' || e.key === 'L') { lbOpen ? closeLeaderboard() : openLeaderboard(); return; }
   if (e.key === 'h' || e.key === 'H') { toggleHeat(); return; }
   if (e.key === 'm' || e.key === 'M') { toggleMode(); return; }
   if (e.key === 'f' || e.key === 'F') { toggleAiGhosts(); return; }
@@ -1246,6 +1466,14 @@ function updateUI(d) {
   if (showIntro) {
     document.getElementById('cd-human').textContent = d.countdown;
     document.getElementById('cd-ai').textContent = d.countdown;
+  }
+
+  const selDiff = document.getElementById('sel-diff');
+  if (selDiff && d.difficulty && selDiff.value !== d.difficulty) {
+    selDiff.value = d.difficulty;
+  }
+  if (lbOpen) {
+    renderLeaderboard(d);
   }
 
   const banner = document.getElementById('banner');
@@ -1532,6 +1760,10 @@ def make_handler(engine: PacmovEngine):
                     engine.toggle_vs_mode()
                 elif cmd == "toggle_ai_ghosts":
                     engine.toggle_ai_ghosts()
+                elif cmd == "difficulty":
+                    engine.set_difficulty(msg.get("value", "normal"))
+                elif cmd == "save_score":
+                    engine.submit_leaderboard(msg.get("value", "Visitante"))
                 elif cmd == "restart":
                     engine.restart()
                 elif cmd == "layout":

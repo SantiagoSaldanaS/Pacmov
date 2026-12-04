@@ -109,8 +109,8 @@ class MarkovAgent(Agent):
             # Iteramos por las 4 direcciones cardinales.
             for dirx, diry in directions:
 
-                # Coordenadas de los vecinos al Norte, Sur, Este y Oeste.
-                n_x, n_y = x + dirx, y + diry
+                # Coordenadas de los vecinos al Norte, Sur, Este y Oeste (con soporte de túnel horizontal).
+                n_x, n_y = (x + dirx) % width, y + diry
 
                 # Si existe en el diccionario de casillas libres, es un vecino válido (no pared).
 

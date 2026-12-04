@@ -159,6 +159,6 @@ def try_to_load(full_name):
         return None
     f = open(full_name)
     try:
-        return Layout([line.strip() for line in f])
+        return Layout([line.rstrip('\r\n') for line in f])
     finally:
         f.close()

@@ -365,6 +365,9 @@ class PacmanRules:
         vector = Actions.direction_to_vector(action, PacmanRules.PACMAN_SPEED)
         pacman_state.configuration = pacman_state.configuration.generate_successor(
             vector)
+        w = state.data.layout.width
+        px, py = pacman_state.configuration.pos
+        pacman_state.configuration.pos = (px % w, py)
 
         # Eat
         next = pacman_state.configuration.get_position()
@@ -432,6 +435,9 @@ class GhostRules:
         vector = Actions.direction_to_vector(action, speed)
         ghost_state.configuration = ghost_state.configuration.generate_successor(
             vector)
+        w = state.data.layout.width
+        gx, gy = ghost_state.configuration.pos
+        ghost_state.configuration.pos = (gx % w, gy)
     apply_action = staticmethod(apply_action)
 
     def decrement_timer(ghost_state):
