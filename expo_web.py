@@ -419,145 +419,228 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Pacmov — Expo Ingeniería (Cadenas de Markov)</title>
+<title>Pacmov · Agente Autónomo (Cadenas de Markov)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
+  /* Carbon-style dark theme (Gray-100): hairline borders, zero neon, blue-60 accent */
   :root {
-    --bg: #05070d;
-    --panel: #0d1322;
-    --border: #1e293b;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --green: #22c55e;
-    --red: #ef4444;
-    --yellow: #facc15;
+    --bg: #0b0b0b;
+    --layer: #161616;
+    --layer-2: #262626;
+    --line: #393939;
+    --ink: #f4f4f4;
+    --muted: #a8a8a8;
+    --acc: #0f62fe;
+    --acc-hi: #4589ff;
+    --yellow: #f1c21b;
+    --err: #fa4d56;
+    --ok: #42be65;
   }
   * { box-sizing: border-box; user-select: none; }
   html, body {
     margin: 0; padding: 0; width: 100%; height: 100%;
-    background: var(--bg); color: var(--text);
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background: var(--bg); color: var(--ink);
+    font: 14px/1.4 "IBM Plex Sans", system-ui, -apple-system, sans-serif;
     overflow: hidden;
-    display: flex; flex-direction: column;
   }
-  .topbar {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 18px; background: var(--panel); border-bottom: 1px solid var(--border);
-    gap: 14px; flex-wrap: wrap;
-  }
-  .brand {
-    display: flex; align-items: center; gap: 10px;
-  }
-  .brand h1 {
-    margin: 0; font-size: 18px; letter-spacing: 0.5px; color: var(--yellow);
-  }
-  .brand .sub {
-    font-size: 12px; color: var(--muted);
-  }
-  .stats {
-    display: flex; align-items: center; gap: 18px; font-variant-numeric: tabular-nums;
-  }
-  .stat {
-    display: flex; flex-direction: column; align-items: flex-end;
-  }
-  .stat .label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; }
-  .stat .val { font-size: 16px; font-weight: 700; color: #fff; }
-  .stat .val.score { color: var(--yellow); }
-  .stat .val.win { color: var(--green); }
 
-  .stage {
-    flex: 1; display: flex; align-items: center; justify-content: center;
-    position: relative; overflow: hidden; padding: 10px;
+  /* Top Shell Header (48px) */
+  #top {
+    position: fixed; top: 0; left: 0; right: 0; height: 48px;
+    background: var(--layer); border-bottom: 1px solid var(--line);
+    display: flex; align-items: stretch; z-index: 6; color: var(--ink);
   }
-  canvas {
-    display: block;
-    background: #000;
-    border-radius: 10px;
-    box-shadow: 0 0 40px rgba(37, 99, 235, 0.22);
+  #brand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 0 16px; border-right: 1px solid var(--line); white-space: nowrap;
   }
+  #brand h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .1px; }
+  #brand span { font-size: 13px; color: var(--muted); font-weight: 400; }
+
+  #nav-maps { display: flex; flex: 1; overflow-x: auto; }
+  #nav-maps button {
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    color: var(--muted); padding: 0 16px; height: 48px;
+    font: 400 13px "IBM Plex Sans", sans-serif; cursor: pointer; white-space: nowrap;
+  }
+  #nav-maps button:hover { background: var(--layer-2); color: var(--ink); }
+  #nav-maps button.on { color: #fff; border-bottom-color: var(--acc); background: var(--layer-2); font-weight: 500; }
+
+  #live {
+    display: flex; align-items: center; gap: 12px;
+    padding: 0 16px; border-left: 1px solid var(--line);
+    font-size: 13px; color: var(--muted); white-space: nowrap;
+  }
+  #live .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--err); animation: bl 1.6s infinite; }
+  @keyframes bl { 50% { opacity: .25; } }
+  #live button {
+    background: transparent; border: 1px solid var(--line); border-radius: 0;
+    color: var(--ink); padding: 0 12px; height: 30px;
+    font: 400 12px "IBM Plex Sans", sans-serif; cursor: pointer;
+  }
+  #live button:hover { background: var(--layer-2); border-color: var(--acc-hi); }
+
+  /* Main Stage */
+  #stage {
+    position: fixed; top: 48px; left: 0; right: 330px; bottom: 56px;
+    display: flex; align-items: center; justify-content: center;
+    background: #000000; padding: 12px; overflow: hidden;
+  }
+  canvas#board { display: block; background: #000000; }
+
   .banner {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    padding: 16px 32px; border-radius: 12px; font-size: 28px; font-weight: 800;
-    letter-spacing: 1px; pointer-events: none; opacity: 0; transition: opacity 0.15s;
-    backdrop-filter: blur(6px);
+    padding: 14px 28px; font-size: 22px; font-weight: 600; letter-spacing: .3px;
+    pointer-events: none; opacity: 0; transition: opacity 0.15s;
+    background: var(--layer); color: var(--ink); border: 1px solid var(--line);
   }
   .banner.show { opacity: 1; }
-  .banner.win { background: rgba(22, 163, 74, 0.88); color: #fff; border: 2px solid #86efac; }
-  .banner.lose { background: rgba(220, 38, 38, 0.88); color: #fff; border: 2px solid #fca5a5; }
+  .banner.win { border-left: 4px solid var(--ok); }
+  .banner.lose { border-left: 4px solid var(--err); }
 
-  .controls {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 8px 18px; background: var(--panel); border-top: 1px solid var(--border);
-    gap: 12px; flex-wrap: wrap;
+  /* Right Sidebar (330px, Carbon dark layer) */
+  #side {
+    position: fixed; top: 48px; right: 0; bottom: 0; width: 330px;
+    background: var(--layer); border-left: 1px solid var(--line);
+    overflow-y: auto; z-index: 5;
   }
-  .btn-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  button, select {
-    background: #172033; color: var(--text); border: 1px solid #334155;
-    padding: 6px 12px; border-radius: 7px; font-size: 13px; font-weight: 600;
-    cursor: pointer; transition: all 0.15s;
-  }
-  button:hover, select:hover { background: #1e293b; border-color: var(--accent); }
-  button.active-ai { background: #14532d; border-color: #22c55e; color: #bbf7d0; }
-  button.active-manual { background: #0c4a6e; border-color: #38bdf8; color: #bae6fd; }
-  button.active-heat { background: #7f1d1d; border-color: #ef4444; color: #fecaca; }
-  button.active-pause { background: #78350f; border-color: #f59e0b; color: #fde68a; }
+  .card { padding: 16px; border-bottom: 1px solid var(--line); }
+  .card h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--ink); letter-spacing: .2px; }
+  .lead { margin: -4px 0 12px; font-size: 12px; color: var(--muted); line-height: 1.45; }
 
-  .slider-wrap {
-    display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted);
+  .hero { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); }
+  .hero > div { padding: 12px; }
+  .hero > div:first-child { border-right: 1px solid var(--line); background: #1c1c1c; }
+  .hero .k { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  .hero .v { font-size: 26px; font-weight: 500; line-height: 1.2; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .hero .v.score { color: var(--yellow); }
+  .hero .v.win { color: var(--ok); }
+
+  .kv { display: grid; grid-template-columns: 1fr auto; font-size: 13px; margin-top: 10px; }
+  .kv > span { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .kv > span:nth-child(odd) { color: var(--muted); }
+  .kv > span:nth-child(even) { color: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
+
+  .legend { display: grid; gap: 8px; font-size: 12px; color: var(--muted); }
+  .lg { display: flex; align-items: center; gap: 10px; }
+  .sw { display: inline-block; width: 16px; height: 10px; flex: none; }
+
+  details summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink); }
+  details p { font-size: 12px; line-height: 1.5; color: var(--muted); margin: 8px 0 0; }
+  .f {
+    font-family: "Cambria Math", "Times New Roman", serif; font-size: 13px;
+    background: var(--layer-2); color: var(--ink); padding: 9px 10px;
+    text-align: center; margin-top: 8px; border-left: 2px solid var(--acc);
   }
-  input[type="range"] { width: 110px; accent-color: var(--accent); cursor: pointer; }
-  .legend {
-    display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted);
+
+  /* Bottom Control Bar (56px) */
+  #ctrl {
+    position: fixed; left: 0; bottom: 0; right: 330px; height: 56px;
+    padding: 0 16px; z-index: 5; background: var(--layer);
+    border-top: 1px solid var(--line);
+    display: flex; gap: 10px; align-items: center; overflow-x: auto;
   }
-  .dot-leg { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: middle; }
+  #ctrl button {
+    background: transparent; color: var(--acc-hi); border: 1px solid var(--acc-hi);
+    border-radius: 0; padding: 0 12px; height: 32px;
+    font: 400 13px "IBM Plex Sans", sans-serif; cursor: pointer; white-space: nowrap;
+  }
+  #ctrl button:hover { background: #1d2b45; }
+  #ctrl button.on { background: var(--acc); border-color: var(--acc); color: #ffffff; }
+  #ctrl button.warn { background: #3d2c0a; border-color: var(--yellow); color: var(--yellow); }
+  #ctrl label {
+    display: flex; align-items: center; gap: 8px; color: var(--muted);
+    font-size: 12px; white-space: nowrap; margin-left: 4px;
+  }
+  #ctrl input[type="range"] { width: 96px; accent-color: var(--acc); cursor: pointer; }
+  #ctrl .v { color: var(--ink); font-weight: 600; min-width: 28px; font-variant-numeric: tabular-nums; }
+
+  @media (max-width: 1024px) {
+    #side { width: 270px; }
+    #stage, #ctrl { right: 270px; }
+  }
 </style>
 </head>
 <body>
-  <div class="topbar">
-    <div class="brand">
-      <h1>PACMOV</h1>
-      <span class="sub">Agente Autónomo · Cadenas de Markov (P + 0.5P² + 0.25P³) + BFS</span>
+  <div id="top">
+    <div id="brand">
+      <h1>Pacmov</h1>
+      <span>Cadenas de Markov · MA2004B</span>
     </div>
-    <div class="stats">
-      <div class="stat"><span class="label">Score</span><span id="st-score" class="val score">0</span></div>
-      <div class="stat"><span class="label">Partida</span><span id="st-game" class="val">#1</span></div>
-      <div class="stat"><span class="label">Win Rate</span><span id="st-winrate" class="val win">0% (0/0)</span></div>
-      <div class="stat"><span class="label">Mejor Score</span><span id="st-best" class="val">0</span></div>
+    <div id="nav-maps">
+      <button id="map-originalClassic" class="on" onclick="changeLayout('originalClassic')">originalClassic</button>
+      <button id="map-mediumClassic" onclick="changeLayout('mediumClassic')">mediumClassic</button>
+      <button id="map-smallClassic" onclick="changeLayout('smallClassic')">smallClassic</button>
+      <button id="map-generative" onclick="changeLayout('generative')">Generativo</button>
+      <button onclick="newGenerativeMaze()">Nuevo mapa (G)</button>
+    </div>
+    <div id="live">
+      <span class="dot"></span>
+      <span>EN VIVO</span>
+      <button onclick="toggleFullscreen()">Pantalla completa (F11)</button>
     </div>
   </div>
 
-  <div class="stage" id="stage">
+  <div id="stage">
     <canvas id="board"></canvas>
     <div id="banner" class="banner"></div>
   </div>
 
-  <div class="controls">
-    <div class="btn-group">
-      <button id="btn-mode" onclick="toggleMode()">🤖 Modo: IA MARKOV (M)</button>
-      <button id="btn-heat" class="active-heat" onclick="toggleHeat()">🔥 Mapa Riesgo (H)</button>
-      <button id="btn-audio" class="active-ai" onclick="toggleAudio()">🔊 Audio: ON (V)</button>
-      <button id="btn-pause" onclick="togglePause()">⏸ Pausa (Espacio)</button>
-      <button onclick="restartGame()">🔄 Reiniciar (R)</button>
-      <button onclick="newGenerativeMaze()">🎲 Nuevo Mapa (G)</button>
-      <select id="sel-layout" onchange="changeLayout(this.value)">
-        <option value="originalClassic">originalClassic</option>
-        <option value="mediumClassic">mediumClassic</option>
-        <option value="smallClassic">smallClassic</option>
-        <option value="generative">🎲 Generativo (Aleatorio)</option>
-      </select>
-      <div class="slider-wrap">
-        <span>Velocidad:</span>
-        <input id="rng-speed" type="range" min="3" max="25" value="10" oninput="setSpeed(this.value)" />
-        <span id="lbl-speed">10x</span>
+  <aside id="side">
+    <section class="card">
+      <h3>Desempeño en vivo</h3>
+      <p class="lead">Toma de decisiones bajo incertidumbre sin redes neuronales ni entrenamiento previo.</p>
+      <div class="hero">
+        <div>
+          <div class="k">Score actual</div>
+          <div id="st-score" class="v score">0</div>
+        </div>
+        <div>
+          <div class="k">Win rate</div>
+          <div id="st-winrate" class="v win">0%</div>
+        </div>
       </div>
-    </div>
-    <div class="btn-group">
+      <div class="kv">
+        <span>Partida en curso</span><span id="st-game">#1</span>
+        <span>Victorias / Completadas</span><span id="st-wl">0 / 0</span>
+        <span>Mejor puntaje</span><span id="st-best">0</span>
+        <span>Puntaje promedio</span><span id="st-avg">0</span>
+        <span>Modo de control</span><span id="st-mode">IA Markov</span>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>Capas del tablero</h3>
       <div class="legend">
-        <span><i class="dot-leg" style="background:#dc2626"></i>Riesgo P+0.5P²+0.25P³</span>
-        <span><i class="dot-leg" style="background:#10b981"></i>Caza (Vulnerable)</span>
+        <div class="lg"><i class="sw" style="background:#f1c21b;border-radius:50%;width:12px;height:12px;margin:0 2px"></i>Pacman (agente autónomo o manual)</div>
+        <div class="lg"><i class="sw" style="background:#dc2626"></i>Riesgo estocástico: P + 0.5P² + 0.25P³</div>
+        <div class="lg"><i class="sw" style="background:#10b981"></i>Zona de caza (fantasma vulnerable)</div>
+        <div class="lg"><i class="sw" style="background:#0033ff;height:3px"></i>Muros discretizados (grafo BFS)</div>
       </div>
-      <button onclick="toggleFullscreen()">⛶ Pantalla Completa (F11)</button>
-    </div>
+    </section>
+
+    <section class="card">
+      <details open>
+        <summary>Cómo decide el agente</summary>
+        <p>Cada fantasma se modela como una Cadena de Markov sobre el grafo de casillas transitables. Las potencias P, P² y P³ (Chapman–Kolmogorov) estiman dónde puede aparecer en los próximos 3 turnos.</p>
+        <div class="f">a* = argmax<sub>a</sub> E[U(s′)]</div>
+        <div class="f">E[Riesgo] = −500 · Σ<sub>g</sub> (P + 0.5P² + 0.25P³)</div>
+        <p>Las distancias a comida y cápsulas se calculan con BFS sobre el laberinto real. En modo <b>Generativo</b>, toda la matriz P y BFS se reconstruyen en &lt;70 ms.</p>
+      </details>
+    </section>
+  </aside>
+
+  <div id="ctrl">
+    <button id="btn-pause" onclick="togglePause()">Pausa (Espacio)</button>
+    <button id="btn-mode" class="on" onclick="toggleMode()">IA Markov (M)</button>
+    <button id="btn-heat" class="on" onclick="toggleHeat()">Mapa de riesgo (H)</button>
+    <button id="btn-audio" class="on" onclick="toggleAudio()">Audio: ON (V)</button>
+    <button onclick="restartGame()">Reiniciar (R)</button>
+    <label>Velocidad
+      <input id="rng-speed" type="range" min="3" max="25" value="10" oninput="setSpeed(this.value)" />
+      <span id="lbl-speed" class="v">10×</span>
+    </label>
   </div>
 
 <script>
@@ -609,11 +692,11 @@ function toggleAudio() {
   audioEnabled = !audioEnabled;
   const btn = document.getElementById('btn-audio');
   if (audioEnabled) {
-    btn.textContent = '🔊 Audio: ON (V)';
-    btn.className = 'active-ai';
+    btn.textContent = 'Audio: ON (V)';
+    btn.className = 'on';
     playSound('capsule');
   } else {
-    btn.textContent = '🔇 Audio: OFF (V)';
+    btn.textContent = 'Audio: OFF (V)';
     btn.className = '';
     Object.values(SFX).forEach(a => { try { a.pause(); a.currentTime = 0; } catch (e) {} });
   }
@@ -636,7 +719,7 @@ function restartGame() { postCmd({ cmd: 'restart' }); }
 function newGenerativeMaze() { postCmd({ cmd: 'layout', value: 'generative' }); }
 function changeLayout(val) { postCmd({ cmd: 'layout', value: val }); }
 function setSpeed(val) {
-  document.getElementById('lbl-speed').textContent = val + 'x';
+  document.getElementById('lbl-speed').textContent = val + '×';
   postCmd({ cmd: 'tps', value: Number(val) });
 }
 function toggleFullscreen() {
@@ -703,28 +786,32 @@ pollState();
 
 function updateUI(d) {
   document.getElementById('st-score').textContent = d.score;
+  document.getElementById('st-winrate').textContent = d.stats.win_rate + '%';
   document.getElementById('st-game').textContent = '#' + d.stats.game;
-  document.getElementById('st-winrate').textContent = `${d.stats.win_rate}% (${d.stats.wins}/${d.stats.completed})`;
+  document.getElementById('st-wl').textContent = `${d.stats.wins} / ${d.stats.completed}`;
   document.getElementById('st-best').textContent = d.stats.best_score;
+  document.getElementById('st-avg').textContent = d.stats.avg_score;
+  document.getElementById('st-mode').textContent = d.manual ? 'Manual (Flechas)' : 'IA Markov';
 
   const btnMode = document.getElementById('btn-mode');
   if (d.manual) {
-    btnMode.textContent = '🎮 Modo: MANUAL (Flechas) (M)';
-    btnMode.className = 'active-manual';
+    btnMode.textContent = 'Manual: Flechas (M)';
+    btnMode.className = 'warn';
   } else {
-    btnMode.textContent = '🤖 Modo: IA MARKOV (M)';
-    btnMode.className = 'active-ai';
+    btnMode.textContent = 'IA Markov (M)';
+    btnMode.className = 'on';
   }
 
-  const btnHeat = document.getElementById('btn-heat');
-  btnHeat.className = d.heatmap ? 'active-heat' : '';
+  document.getElementById('btn-heat').className = d.heatmap ? 'on' : '';
 
   const btnPause = document.getElementById('btn-pause');
-  btnPause.textContent = d.paused ? '▶ Reanudar (Espacio)' : '⏸ Pausa (Espacio)';
-  btnPause.className = d.paused ? 'active-pause' : '';
+  btnPause.textContent = d.paused ? 'Reanudar (Espacio)' : 'Pausa (Espacio)';
+  btnPause.className = d.paused ? 'warn' : '';
 
-  const sel = document.getElementById('sel-layout');
-  if (sel.value !== d.layout) sel.value = d.layout;
+  ['originalClassic', 'mediumClassic', 'smallClassic', 'generative'].forEach(m => {
+    const el = document.getElementById('map-' + m);
+    if (el) el.className = (d.layout === m) ? 'on' : '';
+  });
 
   const banner = document.getElementById('banner');
   if (d.banner) {
@@ -737,8 +824,8 @@ function updateUI(d) {
 
 function resizeCanvas() {
   if (!state) return;
-  const sw = stage.clientWidth - 20;
-  const sh = stage.clientHeight - 20;
+  const sw = stage.clientWidth - 24;
+  const sh = stage.clientHeight - 24;
   const cell = Math.floor(Math.min(sw / state.width, sh / state.height));
   const w = Math.max(200, cell * state.width);
   const h = Math.max(200, cell * state.height);
@@ -750,7 +837,7 @@ function resizeCanvas() {
 window.addEventListener('resize', resizeCanvas);
 
 function lerp(a, b, t) {
-  if (Math.abs(b - a) > 2.5) return b; // teleport/reset
+  if (Math.abs(b - a) > 2.5) return b;
   return a + (b - a) * t;
 }
 
@@ -772,7 +859,6 @@ function drawGhost(cx, cy, r, color, scared, dir, now) {
   ctx.closePath();
   ctx.fill();
 
-  // Eyes
   let dx = 0, dy = 0;
   if (dir === 'East') dx = r * 0.12;
   else if (dir === 'West') dx = -r * 0.12;
@@ -835,7 +921,6 @@ function buildWallCache(walls, W, H, cell, layoutKey) {
     wctx.lineTo(x2, y2);
     wctx.stroke();
   };
-  // Canvas angles are clockwise from +X (0=E, PI/2=S, PI=W, 3PI/2=N)
   const arc = (cx, cy, r, startRad, endRad) => {
     wctx.beginPath();
     wctx.arc(cx, cy, r, startRad, endRad, false);
@@ -857,64 +942,36 @@ function buildWallCache(walls, W, H, cell, layoutKey) {
       const ne = isWall(x + 1, y + 1);
       const se = isWall(x + 1, y - 1);
 
-      // NE quadrant (screen: +x, -y)
-      if (!n && !e) {
-        arc(sx, sy, R, -Math.PI / 2, 0);
-      }
-      if (n && !e) {
-        line(sx + R, sy, sx + R, sy - half);
-      }
-      if (!n && e) {
-        line(sx, sy - R, sx + half, sy - R);
-      }
+      if (!n && !e) arc(sx, sy, R, -Math.PI / 2, 0);
+      if (n && !e) line(sx + R, sy, sx + R, sy - half);
+      if (!n && e) line(sx, sy - R, sx + half, sy - R);
       if (n && e && !ne) {
         arc(sx + 2 * R, sy - 2 * R, R, Math.PI / 2, Math.PI);
         line(sx + 2 * R, sy - R, sx + half, sy - R);
         line(sx + R, sy - 2 * R, sx + R, sy - half);
       }
 
-      // NW quadrant (screen: -x, -y)
-      if (!n && !w) {
-        arc(sx, sy, R, Math.PI, Math.PI * 1.5);
-      }
-      if (n && !w) {
-        line(sx - R, sy, sx - R, sy - half);
-      }
-      if (!n && w) {
-        line(sx, sy - R, sx - half, sy - R);
-      }
+      if (!n && !w) arc(sx, sy, R, Math.PI, Math.PI * 1.5);
+      if (n && !w) line(sx - R, sy, sx - R, sy - half);
+      if (!n && w) line(sx, sy - R, sx - half, sy - R);
       if (n && w && !nw) {
         arc(sx - 2 * R, sy - 2 * R, R, 0, Math.PI / 2);
         line(sx - 2 * R, sy - R, sx - half, sy - R);
         line(sx - R, sy - 2 * R, sx - R, sy - half);
       }
 
-      // SE quadrant (screen: +x, +y)
-      if (!s && !e) {
-        arc(sx, sy, R, 0, Math.PI / 2);
-      }
-      if (s && !e) {
-        line(sx + R, sy, sx + R, sy + half);
-      }
-      if (!s && e) {
-        line(sx, sy + R, sx + half, sy + R);
-      }
+      if (!s && !e) arc(sx, sy, R, 0, Math.PI / 2);
+      if (s && !e) line(sx + R, sy, sx + R, sy + half);
+      if (!s && e) line(sx, sy + R, sx + half, sy + R);
       if (s && e && !se) {
         arc(sx + 2 * R, sy + 2 * R, R, Math.PI, Math.PI * 1.5);
         line(sx + 2 * R, sy + R, sx + half, sy + R);
         line(sx + R, sy + 2 * R, sx + R, sy + half);
       }
 
-      // SW quadrant (screen: -x, +y)
-      if (!s && !w) {
-        arc(sx, sy, R, Math.PI / 2, Math.PI);
-      }
-      if (s && !w) {
-        line(sx - R, sy, sx - R, sy + half);
-      }
-      if (!s && w) {
-        line(sx, sy + R, sx - half, sy + R);
-      }
+      if (!s && !w) arc(sx, sy, R, Math.PI / 2, Math.PI);
+      if (s && !w) line(sx - R, sy, sx - R, sy + half);
+      if (!s && w) line(sx, sy + R, sx - half, sy + R);
       if (s && w && !sw) {
         arc(sx - 2 * R, sy + 2 * R, R, -Math.PI / 2, 0);
         line(sx - 2 * R, sy + R, sx - half, sy + R);
@@ -933,11 +990,9 @@ function render(now) {
   const cell = canvas.width / W;
   const t = state.paused ? 1.0 : Math.min(1.0, (now - tickStartMs) / tickDurationMs);
 
-  // Pure classic black background
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // 1. Markov Heatmap (risk & hunt)
   if (state.heatmap) {
     for (const [gx, gy, intensity] of state.risk) {
       const px = gx * cell;
@@ -953,11 +1008,9 @@ function render(now) {
     }
   }
 
-  // 2. Classic CS188 continuous rounded blue walls (cached offscreen)
   buildWallCache(state.walls, W, H, cell, state.map_id);
   ctx.drawImage(wallCacheCanvas, 0, 0);
 
-  // 3. Food dots (classic white)
   ctx.fillStyle = '#ffffff';
   const dotR = Math.max(2, cell * 0.11);
   for (const [fx, fy] of state.food) {
@@ -968,7 +1021,6 @@ function render(now) {
     ctx.fill();
   }
 
-  // 4. Power capsules (classic white)
   ctx.fillStyle = '#ffffff';
   const capR = Math.max(4, cell * 0.27);
   for (const [kx, ky] of state.capsules) {
@@ -979,7 +1031,6 @@ function render(now) {
     ctx.fill();
   }
 
-  // 5. Ghosts (smoothly interpolated)
   const agentR = cell * 0.48;
   state.ghosts.forEach((g, idx) => {
     const gx = lerp(g.px, g.x, t);
@@ -989,7 +1040,6 @@ function render(now) {
     drawGhost(cx, cy, agentR, GHOST_COLORS[idx % GHOST_COLORS.length], g.scared, g.dir, now);
   });
 
-  // 6. Pacman (smoothly interpolated)
   const px = lerp(state.pacman.px, state.pacman.x, t);
   const py = lerp(state.pacman.py, state.pacman.y, t);
   drawPacman((px + 0.5) * cell, (H - 1 - py + 0.5) * cell, agentR, state.pacman.dir, now);
