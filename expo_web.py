@@ -11,10 +11,12 @@ Usage:
 import argparse
 import json
 import os
+import random
 import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +33,127 @@ import pacman as pacman_mod
 import ghost_agents
 import text_display
 from markov import MarkovAgent
+
+
+def generate_procedural_layout(width=23, height=17, num_ghosts=4):
+    """Generate a symmetric, braided (no dead-ends), 100% connected CS188 Pac-Man layout."""
+    mid_x = width // 2
+    mid_y = height // 2
+    grid = [['%' for _ in range(width)] for _ in range(height)]
+
+    # 1. Randomized DFS on odd cells in the left half (1..mid_x)
+    odd_xs = list(range(1, mid_x + 1, 2))
+    odd_ys = list(range(1, height - 1, 2))
+    visited = set()
+    start = (1, 1)
+    visited.add(start)
+    grid[start[1]][start[0]] = ' '
+    stack = [start]
+
+    while stack:
+        cx, cy = stack[-1]
+        nbrs = []
+        for dx, dy in ((2, 0), (-2, 0), (0, 2), (0, -2)):
+            nx, ny = cx + dx, cy + dy
+            if 1 <= nx <= mid_x and 1 <= ny <= height - 2 and (nx, ny) not in visited:
+                nbrs.append((nx, ny, cx + dx // 2, cy + dy // 2))
+        if nbrs:
+            nx, ny, wx, wy = random.choice(nbrs)
+            visited.add((nx, ny))
+            grid[wy][wx] = ' '
+            grid[ny][nx] = ' '
+            stack.append((nx, ny))
+        else:
+            stack.pop()
+
+    # 2. Mirror left half to right half for classic arcade symmetry
+    for y in range(1, height - 1):
+        for x in range(1, mid_x + 1):
+            grid[y][width - 1 - x] = grid[y][x]
+
+    # 3. Braiding: remove dead-ends (cells with <= 1 open neighbor) on left half & mirror
+    for y in range(1, height - 1):
+        for x in range(1, mid_x + 1):
+            if grid[y][x] != ' ':
+                continue
+            open_n = sum(
+                1 for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                if grid[y + dy][x + dx] == ' '
+            )
+            if open_n <= 1:
+                wall_n = [
+                    (x + dx, y + dy) for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                    if 1 <= x + dx <= mid_x and 1 <= y + dy <= height - 2 and grid[y + dy][x + dx] == '%'
+                ]
+                if wall_n:
+                    wx, wy = random.choice(wall_n)
+                    grid[wy][wx] = ' '
+                    grid[wy][width - 1 - wx] = ' '
+
+    # 4. Add a few extra symmetric loops for richer Pac-Man circulation
+    for _ in range(6):
+        rx = random.randint(2, mid_x)
+        ry = random.randint(2, height - 3)
+        if grid[ry][rx] == '%':
+            horiz = grid[ry][rx - 1] == ' ' and grid[ry][rx + 1] == ' '
+            vert = grid[ry - 1][rx] == ' ' and grid[ry + 1][rx] == ' '
+            if horiz or vert:
+                grid[ry][rx] = ' '
+                grid[ry][width - 1 - rx] = ' '
+
+    # 5. Ensure central ghost pocket + bottom-center Pacman corridor
+    pac_pos = (mid_x, height - 2)
+    grid[pac_pos[1]][pac_pos[0]] = ' '
+    grid[pac_pos[1]][mid_x - 1] = ' '
+    grid[pac_pos[1]][mid_x + 1] = ' '
+    for gx in range(mid_x - 1, mid_x + 2):
+        grid[mid_y][gx] = ' '
+    grid[mid_y - 1][mid_x] = ' '
+
+    # 6. Guarantee single connected component via BFS from Pacman
+    dist = {pac_pos: 0}
+    q = deque([pac_pos])
+    while q:
+        cx, cy = q.popleft()
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = cx + dx, cy + dy
+            if 1 <= nx < width - 1 and 1 <= ny < height - 1 and grid[ny][nx] == ' ' and (nx, ny) not in dist:
+                dist[(nx, ny)] = dist[(cx, cy)] + 1
+                q.append((nx, ny))
+
+    for y in range(1, height - 1):
+        for x in range(1, width - 1):
+            if grid[y][x] == ' ' and (x, y) not in dist:
+                grid[y][x] = '%'
+
+    # 7. Place Pacman, Ghosts (safe BFS distance >= 6), 4 corner Capsules, and Food
+    grid[pac_pos[1]][pac_pos[0]] = 'P'
+    ghost_candidates = sorted(
+        [p for p, d in dist.items() if d >= 6],
+        key=lambda p: abs(p[0] - mid_x) + abs(p[1] - mid_y)
+    )
+    ghost_positions = set(ghost_candidates[:num_ghosts])
+    for gx, gy in ghost_positions:
+        grid[gy][gx] = 'G'
+
+    corners = [(1, 1), (width - 2, 1), (1, height - 2), (width - 2, height - 2)]
+    cap_positions = set()
+    for cx, cy in corners:
+        best = min(
+            (p for p in dist if p != pac_pos and p not in ghost_positions and p not in cap_positions),
+            key=lambda p: abs(p[0] - cx) + abs(p[1] - cy),
+            default=None
+        )
+        if best:
+            cap_positions.add(best)
+            grid[best[1]][best[0]] = 'o'
+
+    for (x, y) in dist:
+        if grid[y][x] == ' ':
+            grid[y][x] = '.'
+
+    lines = [''.join(row) for row in grid]
+    return layout_mod.Layout(lines)
 
 
 class PacmovEngine:
@@ -52,6 +175,7 @@ class PacmovEngine:
         self.sfx = {"start": 0, "chomp": 0, "capsule": 0, "eatghost": 0, "win": 0, "lose": 0}
 
         self.tick_id = 0
+        self.map_id = 0
         self.last_tick_time = time.time()
         self.prev_pacman = None
         self.prev_ghosts = []
@@ -72,10 +196,14 @@ class PacmovEngine:
         self._thread.start()
 
     def _reset_game(self, rebuild_agent=False):
-        lay = layout_mod.get_layout(self.layout_name)
-        if lay is None:
-            lay = layout_mod.get_layout("originalClassic")
-            self.layout_name = "originalClassic"
+        if self.layout_name == "generative":
+            lay = generate_procedural_layout(width=23, height=17, num_ghosts=4)
+            rebuild_agent = True
+        else:
+            lay = layout_mod.get_layout(self.layout_name)
+            if lay is None:
+                lay = layout_mod.get_layout("originalClassic")
+                self.layout_name = "originalClassic"
 
         if rebuild_agent:
             self.agent = MarkovAgent()
@@ -98,15 +226,17 @@ class PacmovEngine:
         self.last_manual_dir = "Stop"
         self.desired_dir = None
         self.sfx["start"] += 1
+        self.map_id += 1
         self.tick_id += 1
         self.last_tick_time = time.time()
 
     def set_layout(self, name):
         with self.lock:
-            if name in ("originalClassic", "mediumClassic", "smallClassic") and name != self.layout_name:
-                self.layout_name = name
-                self.banner = None
-                self._reset_game(rebuild_agent=True)
+            if name in ("originalClassic", "mediumClassic", "smallClassic", "generative"):
+                if name != self.layout_name or name == "generative":
+                    self.layout_name = name
+                    self.banner = None
+                    self._reset_game(rebuild_agent=True)
 
     def restart(self):
         with self.lock:
@@ -248,6 +378,7 @@ class PacmovEngine:
 
             return {
                 "tick": self.tick_id,
+                "map_id": self.map_id,
                 "tps": self.tps,
                 "layout": self.layout_name,
                 "width": self.width,
@@ -407,10 +538,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="btn-audio" class="active-ai" onclick="toggleAudio()">🔊 Audio: ON (V)</button>
       <button id="btn-pause" onclick="togglePause()">⏸ Pausa (Espacio)</button>
       <button onclick="restartGame()">🔄 Reiniciar (R)</button>
+      <button onclick="newGenerativeMaze()">🎲 Nuevo Mapa (G)</button>
       <select id="sel-layout" onchange="changeLayout(this.value)">
         <option value="originalClassic">originalClassic</option>
         <option value="mediumClassic">mediumClassic</option>
         <option value="smallClassic">smallClassic</option>
+        <option value="generative">🎲 Generativo (Aleatorio)</option>
       </select>
       <div class="slider-wrap">
         <span>Velocidad:</span>
@@ -500,6 +633,7 @@ function toggleMode() { postCmd({ cmd: 'toggle_manual' }); }
 function toggleHeat() { postCmd({ cmd: 'toggle_heatmap' }); }
 function togglePause() { postCmd({ cmd: 'toggle_pause' }); }
 function restartGame() { postCmd({ cmd: 'restart' }); }
+function newGenerativeMaze() { postCmd({ cmd: 'layout', value: 'generative' }); }
 function changeLayout(val) { postCmd({ cmd: 'layout', value: val }); }
 function setSpeed(val) {
   document.getElementById('lbl-speed').textContent = val + 'x';
@@ -517,6 +651,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'h' || e.key === 'H') { toggleHeat(); return; }
   if (e.key === 'm' || e.key === 'M') { toggleMode(); return; }
   if (e.key === 'r' || e.key === 'R') { restartGame(); return; }
+  if (e.key === 'g' || e.key === 'G') { newGenerativeMaze(); return; }
   if (e.key === 'v' || e.key === 'V') { toggleAudio(); return; }
   if (e.code === 'Space') { e.preventDefault(); togglePause(); return; }
   if (e.key === 'F11') { e.preventDefault(); toggleFullscreen(); return; }
@@ -677,8 +812,8 @@ function drawPacman(cx, cy, r, dir, now) {
   ctx.restore();
 }
 
-function buildWallCache(walls, W, H, cell) {
-  const key = `${W}x${H}@${cell}`;
+function buildWallCache(walls, W, H, cell, layoutKey) {
+  const key = `${W}x${H}@${cell}#${layoutKey}`;
   if (wallCacheKey === key) return;
   wallCacheKey = key;
   wallCacheCanvas.width = canvas.width;
@@ -819,7 +954,7 @@ function render(now) {
   }
 
   // 2. Classic CS188 continuous rounded blue walls (cached offscreen)
-  buildWallCache(state.walls, W, H, cell);
+  buildWallCache(state.walls, W, H, cell, state.map_id);
   ctx.drawImage(wallCacheCanvas, 0, 0);
 
   // 3. Food dots (classic white)
