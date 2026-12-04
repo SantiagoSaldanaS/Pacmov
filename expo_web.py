@@ -415,7 +415,11 @@ const canvas = document.getElementById('board');
 const ctx = canvas.getContext('2d');
 const stage = document.getElementById('stage');
 
-const GHOST_COLORS = ['#ef4444', '#38bdf8', '#f97316', '#ec4899'];
+const GHOST_COLORS = ['#0033ff', '#ff6600', '#00d9c0', '#ffaa00'];
+const WALL_RADIUS = 0.15;
+
+let wallCacheCanvas = document.createElement('canvas');
+let wallCacheKey = '';
 
 let state = null;
 let lastTick = -1;
@@ -601,6 +605,118 @@ function drawPacman(cx, cy, r, dir, now) {
   ctx.restore();
 }
 
+function buildWallCache(walls, W, H, cell) {
+  const key = `${W}x${H}@${cell}`;
+  if (wallCacheKey === key) return;
+  wallCacheKey = key;
+  wallCacheCanvas.width = canvas.width;
+  wallCacheCanvas.height = canvas.height;
+  const wctx = wallCacheCanvas.getContext('2d');
+  wctx.clearRect(0, 0, wallCacheCanvas.width, wallCacheCanvas.height);
+
+  const isWall = (x, y) => (x >= 0 && x < W && y >= 0 && y < H) ? !!walls[x][y] : false;
+  const R = WALL_RADIUS * cell;
+  const half = 0.5 * cell;
+
+  wctx.strokeStyle = '#0033ff';
+  wctx.lineWidth = Math.max(2, cell * 0.085);
+  wctx.lineCap = 'round';
+
+  const line = (x1, y1, x2, y2) => {
+    wctx.beginPath();
+    wctx.moveTo(x1, y1);
+    wctx.lineTo(x2, y2);
+    wctx.stroke();
+  };
+  // Canvas angles are clockwise from +X (0=E, PI/2=S, PI=W, 3PI/2=N)
+  const arc = (cx, cy, r, startRad, endRad) => {
+    wctx.beginPath();
+    wctx.arc(cx, cy, r, startRad, endRad, false);
+    wctx.stroke();
+  };
+
+  for (let x = 0; x < W; x++) {
+    for (let y = 0; y < H; y++) {
+      if (!walls[x][y]) continue;
+      const sx = (x + 0.5) * cell;
+      const sy = (H - 1 - y + 0.5) * cell;
+
+      const w = isWall(x - 1, y);
+      const e = isWall(x + 1, y);
+      const n = isWall(x, y + 1);
+      const s = isWall(x, y - 1);
+      const nw = isWall(x - 1, y + 1);
+      const sw = isWall(x - 1, y - 1);
+      const ne = isWall(x + 1, y + 1);
+      const se = isWall(x + 1, y - 1);
+
+      // NE quadrant (screen: +x, -y)
+      if (!n && !e) {
+        arc(sx, sy, R, -Math.PI / 2, 0);
+      }
+      if (n && !e) {
+        line(sx + R, sy, sx + R, sy - half);
+      }
+      if (!n && e) {
+        line(sx, sy - R, sx + half, sy - R);
+      }
+      if (n && e && !ne) {
+        arc(sx + 2 * R, sy - 2 * R, R, Math.PI / 2, Math.PI);
+        line(sx + 2 * R, sy - R, sx + half, sy - R);
+        line(sx + R, sy - 2 * R, sx + R, sy - half);
+      }
+
+      // NW quadrant (screen: -x, -y)
+      if (!n && !w) {
+        arc(sx, sy, R, Math.PI, Math.PI * 1.5);
+      }
+      if (n && !w) {
+        line(sx - R, sy, sx - R, sy - half);
+      }
+      if (!n && w) {
+        line(sx, sy - R, sx - half, sy - R);
+      }
+      if (n && w && !nw) {
+        arc(sx - 2 * R, sy - 2 * R, R, 0, Math.PI / 2);
+        line(sx - 2 * R, sy - R, sx - half, sy - R);
+        line(sx - R, sy - 2 * R, sx - R, sy - half);
+      }
+
+      // SE quadrant (screen: +x, +y)
+      if (!s && !e) {
+        arc(sx, sy, R, 0, Math.PI / 2);
+      }
+      if (s && !e) {
+        line(sx + R, sy, sx + R, sy + half);
+      }
+      if (!s && e) {
+        line(sx, sy + R, sx + half, sy + R);
+      }
+      if (s && e && !se) {
+        arc(sx + 2 * R, sy + 2 * R, R, Math.PI, Math.PI * 1.5);
+        line(sx + 2 * R, sy + R, sx + half, sy + R);
+        line(sx + R, sy + 2 * R, sx + R, sy + half);
+      }
+
+      // SW quadrant (screen: -x, +y)
+      if (!s && !w) {
+        arc(sx, sy, R, Math.PI / 2, Math.PI);
+      }
+      if (s && !w) {
+        line(sx - R, sy, sx - R, sy + half);
+      }
+      if (!s && w) {
+        line(sx, sy + R, sx - half, sy + R);
+      }
+      if (s && w && !sw) {
+        arc(sx - 2 * R, sy + 2 * R, R, -Math.PI / 2, 0);
+        line(sx - 2 * R, sy + R, sx - half, sy + R);
+        line(sx - R, sy + 2 * R, sx - R, sy + half);
+      }
+    }
+  }
+}
+
 function render(now) {
   requestAnimationFrame(render);
   if (!state) return;
@@ -610,8 +726,8 @@ function render(now) {
   const cell = canvas.width / W;
   const t = state.paused ? 1.0 : Math.min(1.0, (now - tickStartMs) / tickDurationMs);
 
-  // Background
-  ctx.fillStyle = '#02040a';
+  // Pure classic black background
+  ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   // 1. Markov Heatmap (risk & hunt)
@@ -619,36 +735,24 @@ function render(now) {
     for (const [gx, gy, intensity] of state.risk) {
       const px = gx * cell;
       const py = (H - 1 - gy) * cell;
-      ctx.fillStyle = `rgba(220, 38, 38, ${(0.12 + intensity * 0.65).toFixed(3)})`;
+      ctx.fillStyle = `rgba(210, 28, 20, ${(0.14 + intensity * 0.62).toFixed(3)})`;
       ctx.fillRect(px, py, cell, cell);
     }
     for (const [gx, gy, intensity] of state.hunt) {
       const px = gx * cell;
       const py = (H - 1 - gy) * cell;
-      ctx.fillStyle = `rgba(16, 185, 129, ${(0.12 + intensity * 0.62).toFixed(3)})`;
+      ctx.fillStyle = `rgba(16, 185, 129, ${(0.14 + intensity * 0.60).toFixed(3)})`;
       ctx.fillRect(px, py, cell, cell);
     }
   }
 
-  // 2. Walls (sleek neon blue)
-  const walls = state.walls;
-  ctx.fillStyle = '#0b1e48';
-  ctx.strokeStyle = '#3b82f6';
-  ctx.lineWidth = Math.max(1.5, cell * 0.09);
-  const pad = cell * 0.14;
-  for (let x = 0; x < W; x++) {
-    for (let y = 0; y < H; y++) {
-      if (!walls[x][y]) continue;
-      const px = x * cell;
-      const py = (H - 1 - y) * cell;
-      ctx.fillRect(px + pad, py + pad, cell - pad * 2, cell - pad * 2);
-      ctx.strokeRect(px + pad, py + pad, cell - pad * 2, cell - pad * 2);
-    }
-  }
+  // 2. Classic CS188 continuous rounded blue walls (cached offscreen)
+  buildWallCache(state.walls, W, H, cell);
+  ctx.drawImage(wallCacheCanvas, 0, 0);
 
-  // 3. Food dots
-  ctx.fillStyle = '#f8fafc';
-  const dotR = Math.max(2, cell * 0.13);
+  // 3. Food dots (classic white)
+  ctx.fillStyle = '#ffffff';
+  const dotR = Math.max(2, cell * 0.11);
   for (const [fx, fy] of state.food) {
     const cx = (fx + 0.5) * cell;
     const cy = (H - 1 - fy + 0.5) * cell;
@@ -657,10 +761,9 @@ function render(now) {
     ctx.fill();
   }
 
-  // 4. Power capsules (pulsing)
-  const pulse = 1 + Math.sin(now * 0.008) * 0.16;
-  ctx.fillStyle = '#fde047';
-  const capR = Math.max(4, cell * 0.28) * pulse;
+  // 4. Power capsules (classic white)
+  ctx.fillStyle = '#ffffff';
+  const capR = Math.max(4, cell * 0.27);
   for (const [kx, ky] of state.capsules) {
     const cx = (kx + 0.5) * cell;
     const cy = (H - 1 - ky + 0.5) * cell;
@@ -670,7 +773,7 @@ function render(now) {
   }
 
   // 5. Ghosts (smoothly interpolated)
-  const agentR = cell * 0.45;
+  const agentR = cell * 0.48;
   state.ghosts.forEach((g, idx) => {
     const gx = lerp(g.px, g.x, t);
     const gy = lerp(g.py, g.y, t);
