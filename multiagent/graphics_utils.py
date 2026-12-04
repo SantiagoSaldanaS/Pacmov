@@ -283,12 +283,11 @@ def draw_background():
 
 
 def draw_risk_heatmap(cells, grid_width, grid_height, decision_cells=None):
-    """Draw Markov risk/hunt heatmap cells and Pacman decision indicators."""
+    """Draw Markov risk/hunt heatmap cells right above background and below walls/dots/agents."""
     if _canvas is None or _canvas_xs is None:
         return
     try:
         _canvas.delete('risk_heatmap')
-        _canvas.delete('decision_overlay')
         grid_size = (_canvas_xs + 1) / float(grid_width + 1)
         half = grid_size * 0.5
         if _show_heatmap:
@@ -302,27 +301,8 @@ def draw_risk_heatmap(cells, grid_width, grid_height, decision_cells=None):
             if _canvas.find_withtag('bg_rect'):
                 _canvas.tag_lower('risk_heatmap')
                 _canvas.tag_raise('risk_heatmap', 'bg_rect')
-            if decision_cells:
-                pad = grid_size * 0.42
-                for (gx, gy, is_best) in decision_cells:
-                    cx = (gx + 1) * grid_size
-                    cy = (grid_height - gy) * grid_size
-                    if is_best:
-                        _canvas.create_rectangle(
-                            cx - pad, cy - pad, cx + pad, cy + pad,
-                            outline='#22c55e', width=2, fill='',
-                            tags='decision_overlay'
-                        )
-                    else:
-                        _canvas.create_rectangle(
-                            cx - pad * 0.65, cy - pad * 0.65, cx + pad * 0.65, cy + pad * 0.65,
-                            outline='#475569', width=1, fill='',
-                            tags='decision_overlay'
-                        )
-                if _canvas.find_withtag('bg_rect'):
-                    _canvas.tag_lower('decision_overlay')
-                    _canvas.tag_raise('decision_overlay', 'bg_rect')
-        update_kiosk_hud()
+        if not _canvas.find_withtag('kiosk_hud'):
+            update_kiosk_hud()
     except Exception:
         pass
 
