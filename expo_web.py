@@ -161,8 +161,9 @@ class PacmovEngine:
         self.lock = threading.Lock()
         self.layout_name = layout_name
         self.tps = float(tps)
+        self.solo_tps = float(tps)
         self.paused = False
-        self.manual_mode = False
+        self.vs_mode = False
         self.desired_dir = None
         self.last_manual_dir = "Stop"
         self.show_heatmap = True
@@ -172,6 +173,9 @@ class PacmovEngine:
         self.losses = 0
         self.total_score = 0.0
         self.best_score = -999999
+        self.vs_human_wins = 0
+        self.vs_ai_wins = 0
+        self.vs_ties = 0
         self.sfx = {"start": 0, "chomp": 0, "capsule": 0, "eatghost": 0, "win": 0, "lose": 0}
 
         self.tick_id = 0
@@ -179,8 +183,11 @@ class PacmovEngine:
         self.last_tick_time = time.time()
         self.prev_pacman = None
         self.prev_ghosts = []
+        self.prev_human_pacman = None
+        self.prev_human_ghosts = []
         self.banner = None
         self.banner_until = 0.0
+        self.countdown_until = 0.0
 
         self.agent = MarkovAgent()
         self.walls_grid = []
@@ -188,6 +195,8 @@ class PacmovEngine:
         self.height = 0
         self.state = None
         self.ghosts = []
+        self.human_state = None
+        self.human_ghosts = []
         self.rules = pacman_mod.ClassicGameRules(30)
         self.rules.quiet = True
 
@@ -223,12 +232,37 @@ class PacmovEngine:
         px, py = self.state.get_pacman_position()
         self.prev_pacman = [float(px), float(py)]
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
+
+        if self.vs_mode:
+            self.human_ghosts = [ghost_agents.RandomGhost(i + 1) for i in range(lay.get_num_ghosts())]
+            hgame = self.rules.new_game(lay, self.agent, self.human_ghosts, text_display.NullGraphics(), True, False)
+            self.human_state = hgame.state
+            hpx, hpy = self.human_state.get_pacman_position()
+            self.prev_human_pacman = [float(hpx), float(hpy)]
+            self.prev_human_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.human_state.get_ghost_states()]
+            self.countdown_until = time.time() + 2.5
+        else:
+            self.human_state = None
+            self.human_ghosts = []
+            self.countdown_until = 0.0
+
         self.last_manual_dir = "Stop"
         self.desired_dir = None
         self.sfx["start"] += 1
         self.map_id += 1
         self.tick_id += 1
         self.last_tick_time = time.time()
+
+    def toggle_vs_mode(self):
+        with self.lock:
+            self.vs_mode = not self.vs_mode
+            self.banner = None
+            if self.vs_mode:
+                self.solo_tps = self.tps
+                self.tps = 6.0
+            else:
+                self.tps = self.solo_tps
+            self._reset_game(rebuild_agent=False)
 
     def set_layout(self, name):
         with self.lock:
@@ -243,16 +277,90 @@ class PacmovEngine:
             self.banner = None
             self._reset_game(rebuild_agent=False)
 
-    def _choose_pacman_action(self):
-        legal = self.state.get_legal_actions(0)
-        if not self.manual_mode:
-            return self.agent.get_action(self.state)
+    def _choose_human_action(self):
+        legal = self.human_state.get_legal_actions(0)
         if self.desired_dir and self.desired_dir in legal:
             self.last_manual_dir = self.desired_dir
             return self.desired_dir
         if self.last_manual_dir in legal:
             return self.last_manual_dir
         return "Stop" if "Stop" in legal else legal[0]
+
+    def _step_vs(self):
+        now = time.time()
+        if now < self.countdown_until:
+            return
+
+        # 1. Step Human board if still active
+        if not (self.human_state.is_win() or self.human_state.is_lose()):
+            hpx, hpy = self.human_state.get_pacman_position()
+            self.prev_human_pacman = [float(hpx), float(hpy)]
+            self.prev_human_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.human_state.get_ghost_states()]
+            prev_food = self.human_state.get_num_food()
+            prev_cap = len(self.human_state.get_capsules())
+            prev_sc = self.human_state.get_score()
+
+            h_act = self._choose_human_action()
+            self.human_state = self.human_state.generate_successor(0, h_act)
+            if not (self.human_state.is_win() or self.human_state.is_lose()):
+                for idx, ghost in enumerate(self.human_ghosts, start=1):
+                    if self.human_state.is_win() or self.human_state.is_lose():
+                        break
+                    self.human_state = self.human_state.generate_successor(idx, ghost.get_action(self.human_state))
+
+            if len(self.human_state.get_capsules()) < prev_cap:
+                self.sfx["capsule"] += 1
+            elif self.human_state.get_num_food() < prev_food:
+                self.sfx["chomp"] += 1
+            if (self.human_state.get_score() - prev_sc) >= 180 and not self.human_state.is_win():
+                self.sfx["eatghost"] += 1
+            if self.human_state.is_lose():
+                self.sfx["lose"] += 1
+
+        # 2. Step Pacmov AI board if still active
+        if not (self.state.is_win() or self.state.is_lose()):
+            px, py = self.state.get_pacman_position()
+            self.prev_pacman = [float(px), float(py)]
+            self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
+            a_act = self.agent.get_action(self.state)
+            self.state = self.state.generate_successor(0, a_act)
+            if not (self.state.is_win() or self.state.is_lose()):
+                for idx, ghost in enumerate(self.ghosts, start=1):
+                    if self.state.is_win() or self.state.is_lose():
+                        break
+                    self.state = self.state.generate_successor(idx, ghost.get_action(self.state))
+
+        self.tick_id += 1
+        self.last_tick_time = time.time()
+
+        # 3. Check 1v1 Match Winner
+        h_win, h_lose = self.human_state.is_win(), self.human_state.is_lose()
+        a_win, a_lose = self.state.is_win(), self.state.is_lose()
+        h_score = int(self.human_state.get_score())
+        a_score = int(self.state.get_score())
+
+        if h_win and not a_win:
+            self.vs_human_wins += 1
+            self.sfx["win"] += 1
+            self.banner = {"type": "win", "text": f"¡GANÓ EL HUMANO! ({h_score} vs {a_score})"}
+            self.banner_until = time.time() + 2.6
+        elif a_win and not h_win:
+            self.vs_ai_wins += 1
+            self.sfx["lose"] += 1
+            self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV! ({a_score} vs {h_score})"}
+            self.banner_until = time.time() + 2.6
+        elif (h_win or h_lose) and (a_win or a_lose):
+            if h_score > a_score:
+                self.vs_human_wins += 1
+                self.sfx["win"] += 1
+                self.banner = {"type": "win", "text": f"¡GANÓ EL HUMANO POR PUNTOS! ({h_score} vs {a_score})"}
+            elif a_score > h_score:
+                self.vs_ai_wins += 1
+                self.banner = {"type": "lose", "text": f"¡GANÓ PACMOV POR PUNTOS! ({a_score} vs {h_score})"}
+            else:
+                self.vs_ties += 1
+                self.banner = {"type": "win", "text": f"EMPATE ({h_score} pts)"}
+            self.banner_until = time.time() + 2.6
 
     def _step_once(self):
         now = time.time()
@@ -262,6 +370,10 @@ class PacmovEngine:
                 self._reset_game(rebuild_agent=False)
             return
 
+        if self.vs_mode and self.human_state is not None:
+            self._step_vs()
+            return
+
         px, py = self.state.get_pacman_position()
         self.prev_pacman = [float(px), float(py)]
         self.prev_ghosts = [[float(g.get_position()[0]), float(g.get_position()[1])] for g in self.state.get_ghost_states()]
@@ -269,8 +381,8 @@ class PacmovEngine:
         prev_cap_cnt = len(self.state.get_capsules())
         prev_score = self.state.get_score()
 
-        # 1. Pacman move
-        action = self._choose_pacman_action()
+        # 1. Pacman move (Solo IA Markov)
+        action = self.agent.get_action(self.state)
         self.state = self.state.generate_successor(0, action)
 
         # 2. Ghost moves if game not ended
@@ -375,6 +487,38 @@ class PacmovEngine:
             risk_cells, hunt_cells = self._compute_heatmap()
             avg_score = (self.total_score / self.games_completed) if self.games_completed > 0 else 0.0
             win_rate = (self.wins / self.games_completed * 100.0) if self.games_completed > 0 else 0.0
+            ai_status = "win" if self.state.is_win() else ("lose" if self.state.is_lose() else "playing")
+
+            human_payload = None
+            countdown = 0
+            if self.vs_mode and self.human_state is not None:
+                rem = self.countdown_until - time.time()
+                countdown = int(rem) + 1 if rem > 0 else 0
+                hp_state = self.human_state.get_pacman_state()
+                hpx, hpy = hp_state.get_position()
+                h_ghosts = []
+                for i, gs in enumerate(self.human_state.get_ghost_states()):
+                    gx, gy = gs.get_position()
+                    pg = self.prev_human_ghosts[i] if i < len(self.prev_human_ghosts) else [float(gx), float(gy)]
+                    h_ghosts.append({
+                        "x": float(gx), "y": float(gy), "px": pg[0], "py": pg[1],
+                        "dir": gs.get_direction(), "scared": int(gs.scared_timer),
+                    })
+                h_food = self.human_state.get_food().as_list()
+                h_status = "win" if self.human_state.is_win() else ("lose" if self.human_state.is_lose() else "playing")
+                human_payload = {
+                    "pacman": {
+                        "x": float(hpx), "y": float(hpy),
+                        "px": self.prev_human_pacman[0], "py": self.prev_human_pacman[1],
+                        "dir": hp_state.get_direction(),
+                    },
+                    "ghosts": h_ghosts,
+                    "food": h_food,
+                    "food_left": len(h_food),
+                    "capsules": list(self.human_state.get_capsules()),
+                    "score": int(self.human_state.get_score()),
+                    "status": h_status,
+                }
 
             return {
                 "tick": self.tick_id,
@@ -393,12 +537,21 @@ class PacmovEngine:
                 },
                 "ghosts": ghosts_data,
                 "food": food,
+                "food_left": len(food),
                 "capsules": capsules,
                 "risk": risk_cells,
                 "hunt": hunt_cells,
                 "score": int(self.state.get_score()),
+                "ai_status": ai_status,
                 "paused": self.paused,
-                "manual": self.manual_mode,
+                "vs_mode": self.vs_mode,
+                "countdown": countdown,
+                "human": human_payload,
+                "vs_stats": {
+                    "human_wins": self.vs_human_wins,
+                    "ai_wins": self.vs_ai_wins,
+                    "ties": self.vs_ties,
+                },
                 "heatmap": self.show_heatmap,
                 "banner": self.banner,
                 "sfx": dict(self.sfx),
@@ -487,7 +640,57 @@ HTML_PAGE = r"""<!DOCTYPE html>
     display: flex; align-items: center; justify-content: center;
     background: #000000; padding: 12px; overflow: hidden;
   }
-  canvas#board { display: block; background: #000000; }
+  body.vs #side { display: none; }
+  body.vs #stage, body.vs #ctrl { right: 0; }
+  body.vs #stage { padding: 0; }
+
+  #solo-wrap { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+  body.vs #solo-wrap { display: none; }
+
+  #vs-wrap {
+    display: none; width: 100%; height: 100%;
+    grid-template-columns: 1fr 1fr; gap: 1px; background: var(--line);
+  }
+  body.vs #vs-wrap { display: grid; }
+  .vs-pane {
+    display: flex; flex-direction: column; background: #000000;
+    min-width: 0; min-height: 0; overflow: hidden;
+  }
+  .vs-hdr {
+    height: 40px; flex: none; background: var(--layer); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 16px; font-size: 13px;
+  }
+  .vs-hdr .who { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .vs-hdr .tag { font-size: 11px; font-weight: 400; color: var(--muted); padding: 2px 6px; border: 1px solid var(--line); }
+  .vs-hdr .meta { display: flex; align-items: center; gap: 16px; font-variant-numeric: tabular-nums; }
+  .vs-hdr .sc { color: var(--yellow); font-weight: 600; font-size: 15px; }
+  .vs-hdr .fl { color: var(--muted); font-size: 12px; }
+  .vs-hdr .st-dead { color: var(--err); font-weight: 600; font-size: 12px; }
+  .vs-hdr .st-win { color: var(--ok); font-weight: 600; font-size: 12px; }
+  .vs-body {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    padding: 10px; min-height: 0; overflow: hidden;
+  }
+  canvas.board-cv { display: block; background: #000000; }
+
+  #vs-scoreboard {
+    display: none; align-items: center; gap: 8px;
+    padding: 0 14px; border-left: 1px solid var(--line);
+    font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  body.vs #vs-scoreboard { display: flex; }
+  #vs-scoreboard b { color: var(--ink); font-weight: 600; }
+  #vs-scoreboard .hu { color: var(--yellow); }
+  #vs-scoreboard .ai { color: var(--acc-hi); }
+
+  #countdown {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    padding: 18px 36px; font-size: 48px; font-weight: 600; font-variant-numeric: tabular-nums;
+    background: var(--layer); color: var(--yellow); border: 1px solid var(--line);
+    border-left: 4px solid var(--acc); pointer-events: none; display: none; z-index: 10;
+  }
+  #countdown.show { display: block; }
 
   .banner {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -575,6 +778,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="map-generative" onclick="changeLayout('generative')">Generativo</button>
       <button onclick="newGenerativeMaze()">Nuevo mapa (G)</button>
     </div>
+    <div id="vs-scoreboard">
+      <span>1v1 EXPO:</span>
+      <b class="hu">Humanos <span id="vs-hw">0</span></b>
+      <span>—</span>
+      <b class="ai"><span id="vs-aw">0</span> Pacmov</b>
+    </div>
     <div id="live">
       <span class="dot"></span>
       <span>EN VIVO</span>
@@ -583,7 +792,38 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 
   <div id="stage">
-    <canvas id="board"></canvas>
+    <div id="solo-wrap">
+      <canvas id="board" class="board-cv"></canvas>
+    </div>
+    <div id="vs-wrap">
+      <div class="vs-pane">
+        <div class="vs-hdr">
+          <div class="who"><span>HUMANO</span><span class="tag">Flechas / WASD</span></div>
+          <div class="meta">
+            <span id="h-status"></span>
+            <span id="h-food" class="fl">Comida: 0</span>
+            <span id="h-score" class="sc">0 pts</span>
+          </div>
+        </div>
+        <div class="vs-body" id="body-human">
+          <canvas id="board-human" class="board-cv"></canvas>
+        </div>
+      </div>
+      <div class="vs-pane">
+        <div class="vs-hdr">
+          <div class="who"><span>PACMOV</span><span class="tag">IA Markov · P+0.5P²+0.25P³</span></div>
+          <div class="meta">
+            <span id="a-status"></span>
+            <span id="a-food" class="fl">Comida: 0</span>
+            <span id="a-score" class="sc">0 pts</span>
+          </div>
+        </div>
+        <div class="vs-body" id="body-ai">
+          <canvas id="board-ai" class="board-cv"></canvas>
+        </div>
+      </div>
+    </div>
+    <div id="countdown"></div>
     <div id="banner" class="banner"></div>
   </div>
 
@@ -633,7 +873,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <div id="ctrl">
     <button id="btn-pause" onclick="togglePause()">Pausa (Espacio)</button>
-    <button id="btn-mode" class="on" onclick="toggleMode()">IA Markov (M)</button>
+    <button id="btn-mode" onclick="toggleMode()">Modo 1v1: Humano vs IA (M)</button>
     <button id="btn-heat" class="on" onclick="toggleHeat()">Mapa de riesgo (H)</button>
     <button id="btn-audio" class="on" onclick="toggleAudio()">Audio: ON (V)</button>
     <button onclick="restartGame()">Reiniciar (R)</button>
@@ -644,15 +884,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
   </div>
 
 <script>
-const canvas = document.getElementById('board');
-const ctx = canvas.getContext('2d');
-const stage = document.getElementById('stage');
+const canvasSolo = document.getElementById('board');
+const canvasHuman = document.getElementById('board-human');
+const canvasAi = document.getElementById('board-ai');
+const soloWrap = document.getElementById('solo-wrap');
+const bodyHuman = document.getElementById('body-human');
+const bodyAi = document.getElementById('body-ai');
 
 const GHOST_COLORS = ['#0033ff', '#ff6600', '#00d9c0', '#ffaa00'];
 const WALL_RADIUS = 0.15;
 
-let wallCacheCanvas = document.createElement('canvas');
-let wallCacheKey = '';
+const wallCaches = {};
 
 let state = null;
 let lastTick = -1;
@@ -712,7 +954,7 @@ async function postCmd(payload) {
   } catch (e) {}
 }
 
-function toggleMode() { postCmd({ cmd: 'toggle_manual' }); }
+function toggleMode() { postCmd({ cmd: 'toggle_vs' }); }
 function toggleHeat() { postCmd({ cmd: 'toggle_heatmap' }); }
 function togglePause() { postCmd({ cmd: 'toggle_pause' }); }
 function restartGame() { postCmd({ cmd: 'restart' }); }
@@ -785,21 +1027,29 @@ setInterval(pollState, 33);
 pollState();
 
 function updateUI(d) {
+  document.body.classList.toggle('vs', !!d.vs_mode);
+
   document.getElementById('st-score').textContent = d.score;
   document.getElementById('st-winrate').textContent = d.stats.win_rate + '%';
   document.getElementById('st-game').textContent = '#' + d.stats.game;
   document.getElementById('st-wl').textContent = `${d.stats.wins} / ${d.stats.completed}`;
   document.getElementById('st-best').textContent = d.stats.best_score;
   document.getElementById('st-avg').textContent = d.stats.avg_score;
-  document.getElementById('st-mode').textContent = d.manual ? 'Manual (Flechas)' : 'IA Markov';
+  document.getElementById('st-mode').textContent = d.vs_mode ? '1v1 Split-Screen' : 'IA Markov';
+
+  const rng = document.getElementById('rng-speed');
+  if (Math.round(d.tps) !== Number(rng.value)) {
+    rng.value = Math.round(d.tps);
+    document.getElementById('lbl-speed').textContent = Math.round(d.tps) + '×';
+  }
 
   const btnMode = document.getElementById('btn-mode');
-  if (d.manual) {
-    btnMode.textContent = 'Manual: Flechas (M)';
+  if (d.vs_mode) {
+    btnMode.textContent = 'Salir de 1v1 (M)';
     btnMode.className = 'warn';
   } else {
-    btnMode.textContent = 'IA Markov (M)';
-    btnMode.className = 'on';
+    btnMode.textContent = 'Modo 1v1: Humano vs IA (M)';
+    btnMode.className = '';
   }
 
   document.getElementById('btn-heat').className = d.heatmap ? 'on' : '';
@@ -813,6 +1063,33 @@ function updateUI(d) {
     if (el) el.className = (d.layout === m) ? 'on' : '';
   });
 
+  if (d.vs_stats) {
+    document.getElementById('vs-hw').textContent = d.vs_stats.human_wins;
+    document.getElementById('vs-aw').textContent = d.vs_stats.ai_wins;
+  }
+
+  if (d.vs_mode && d.human) {
+    document.getElementById('h-score').textContent = d.human.score + ' pts';
+    document.getElementById('h-food').textContent = 'Puntos: ' + d.human.food_left;
+    const hs = document.getElementById('h-status');
+    hs.textContent = d.human.status === 'lose' ? 'ELIMINADO' : (d.human.status === 'win' ? 'GANÓ' : '');
+    hs.className = d.human.status === 'lose' ? 'st-dead' : 'st-win';
+
+    document.getElementById('a-score').textContent = d.score + ' pts';
+    document.getElementById('a-food').textContent = 'Puntos: ' + d.food_left;
+    const as = document.getElementById('a-status');
+    as.textContent = d.ai_status === 'lose' ? 'ELIMINADO' : (d.ai_status === 'win' ? 'GANÓ' : '');
+    as.className = d.ai_status === 'lose' ? 'st-dead' : 'st-win';
+  }
+
+  const cd = document.getElementById('countdown');
+  if (d.vs_mode && d.countdown > 0 && !d.banner) {
+    cd.textContent = d.countdown;
+    cd.className = 'show';
+  } else {
+    cd.className = '';
+  }
+
   const banner = document.getElementById('banner');
   if (d.banner) {
     banner.textContent = d.banner.text;
@@ -822,42 +1099,41 @@ function updateUI(d) {
   }
 }
 
-function resizeCanvas() {
-  if (!state) return;
-  const sw = stage.clientWidth - 24;
-  const sh = stage.clientHeight - 24;
-  const cell = Math.floor(Math.min(sw / state.width, sh / state.height));
-  const w = Math.max(200, cell * state.width);
-  const h = Math.max(200, cell * state.height);
-  if (canvas.width !== w || canvas.height !== h) {
-    canvas.width = w;
-    canvas.height = h;
+function fitCanvas(cv, container, W, H) {
+  const sw = Math.max(120, container.clientWidth - 16);
+  const sh = Math.max(120, container.clientHeight - 16);
+  const cell = Math.floor(Math.min(sw / W, sh / H));
+  const w = Math.max(120, cell * W);
+  const h = Math.max(120, cell * H);
+  if (cv.width !== w || cv.height !== h) {
+    cv.width = w;
+    cv.height = h;
   }
+  return w / W;
 }
-window.addEventListener('resize', resizeCanvas);
 
 function lerp(a, b, t) {
   if (Math.abs(b - a) > 2.5) return b;
   return a + (b - a) * t;
 }
 
-function drawGhost(cx, cy, r, color, scared, dir, now) {
-  ctx.save();
-  ctx.translate(cx, cy);
+function drawGhost(c, cx, cy, r, color, scared, dir, now) {
+  c.save();
+  c.translate(cx, cy);
   const fill = scared > 0 ? (scared <= 5 && Math.floor(now / 120) % 2 === 0 ? '#e2e8f0' : '#2563eb') : color;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  ctx.arc(0, -r * 0.15, r * 0.88, Math.PI, 0, false);
-  ctx.lineTo(r * 0.88, r * 0.82);
+  c.fillStyle = fill;
+  c.beginPath();
+  c.arc(0, -r * 0.15, r * 0.88, Math.PI, 0, false);
+  c.lineTo(r * 0.88, r * 0.82);
   const waves = 3;
   const step = (r * 1.76) / waves;
   for (let i = 0; i < waves; i++) {
     const x1 = r * 0.88 - (i + 0.5) * step;
     const x2 = r * 0.88 - (i + 1) * step;
-    ctx.quadraticCurveTo(x1, r * 0.52, x2, r * 0.82);
+    c.quadraticCurveTo(x1, r * 0.52, x2, r * 0.82);
   }
-  ctx.closePath();
-  ctx.fill();
+  c.closePath();
+  c.fill();
 
   let dx = 0, dy = 0;
   if (dir === 'East') dx = r * 0.12;
@@ -865,47 +1141,47 @@ function drawGhost(cx, cy, r, color, scared, dir, now) {
   else if (dir === 'North') dy = -r * 0.12;
   else if (dir === 'South') dy = r * 0.12;
 
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.arc(-r * 0.3, -r * 0.2, r * 0.24, 0, Math.PI * 2);
-  ctx.arc(r * 0.3, -r * 0.2, r * 0.24, 0, Math.PI * 2);
-  ctx.fill();
+  c.fillStyle = '#fff';
+  c.beginPath();
+  c.arc(-r * 0.3, -r * 0.2, r * 0.24, 0, Math.PI * 2);
+  c.arc(r * 0.3, -r * 0.2, r * 0.24, 0, Math.PI * 2);
+  c.fill();
 
-  ctx.fillStyle = scared > 0 ? '#f8fafc' : '#0f172a';
-  ctx.beginPath();
-  ctx.arc(-r * 0.3 + dx, -r * 0.2 + dy, r * 0.12, 0, Math.PI * 2);
-  ctx.arc(r * 0.3 + dx, -r * 0.2 + dy, r * 0.12, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  c.fillStyle = scared > 0 ? '#f8fafc' : '#0f172a';
+  c.beginPath();
+  c.arc(-r * 0.3 + dx, -r * 0.2 + dy, r * 0.12, 0, Math.PI * 2);
+  c.arc(r * 0.3 + dx, -r * 0.2 + dy, r * 0.12, 0, Math.PI * 2);
+  c.fill();
+  c.restore();
 }
 
-function drawPacman(cx, cy, r, dir, now) {
+function drawPacman(c, cx, cy, r, dir, now) {
   let angle = 0;
   if (dir === 'West') angle = Math.PI;
   else if (dir === 'North') angle = -Math.PI / 2;
   else if (dir === 'South') angle = Math.PI / 2;
 
   const mouth = (Math.sin(now * 0.022) * 0.5 + 0.5) * 0.34 * Math.PI + 0.04;
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(angle);
-  ctx.fillStyle = '#facc15';
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.arc(0, 0, r * 0.9, mouth, Math.PI * 2 - mouth, false);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
+  c.save();
+  c.translate(cx, cy);
+  c.rotate(angle);
+  c.fillStyle = '#facc15';
+  c.beginPath();
+  c.moveTo(0, 0);
+  c.arc(0, 0, r * 0.9, mouth, Math.PI * 2 - mouth, false);
+  c.closePath();
+  c.fill();
+  c.restore();
 }
 
-function buildWallCache(walls, W, H, cell, layoutKey) {
-  const key = `${W}x${H}@${cell}#${layoutKey}`;
-  if (wallCacheKey === key) return;
-  wallCacheKey = key;
-  wallCacheCanvas.width = canvas.width;
-  wallCacheCanvas.height = canvas.height;
-  const wctx = wallCacheCanvas.getContext('2d');
-  wctx.clearRect(0, 0, wallCacheCanvas.width, wallCacheCanvas.height);
+function getWallCache(walls, W, H, cell, layoutKey) {
+  const key = `${W}x${H}@${cell.toFixed(2)}#${layoutKey}`;
+  if (wallCaches[key]) return wallCaches[key];
+  Object.keys(wallCaches).forEach(k => { if (!k.endsWith('#' + layoutKey)) delete wallCaches[k]; });
+  const off = document.createElement('canvas');
+  off.width = Math.round(W * cell);
+  off.height = Math.round(H * cell);
+  const wctx = off.getContext('2d');
 
   const isWall = (x, y) => (x >= 0 && x < W && y >= 0 && y < H) ? !!walls[x][y] : false;
   const R = WALL_RADIUS * cell;
@@ -915,17 +1191,8 @@ function buildWallCache(walls, W, H, cell, layoutKey) {
   wctx.lineWidth = Math.max(2, cell * 0.085);
   wctx.lineCap = 'round';
 
-  const line = (x1, y1, x2, y2) => {
-    wctx.beginPath();
-    wctx.moveTo(x1, y1);
-    wctx.lineTo(x2, y2);
-    wctx.stroke();
-  };
-  const arc = (cx, cy, r, startRad, endRad) => {
-    wctx.beginPath();
-    wctx.arc(cx, cy, r, startRad, endRad, false);
-    wctx.stroke();
-  };
+  const line = (x1, y1, x2, y2) => { wctx.beginPath(); wctx.moveTo(x1, y1); wctx.lineTo(x2, y2); wctx.stroke(); };
+  const arc = (cx, cy, r, s, e) => { wctx.beginPath(); wctx.arc(cx, cy, r, s, e, false); wctx.stroke(); };
 
   for (let x = 0; x < W; x++) {
     for (let y = 0; y < H; y++) {
@@ -933,14 +1200,8 @@ function buildWallCache(walls, W, H, cell, layoutKey) {
       const sx = (x + 0.5) * cell;
       const sy = (H - 1 - y + 0.5) * cell;
 
-      const w = isWall(x - 1, y);
-      const e = isWall(x + 1, y);
-      const n = isWall(x, y + 1);
-      const s = isWall(x, y - 1);
-      const nw = isWall(x - 1, y + 1);
-      const sw = isWall(x - 1, y - 1);
-      const ne = isWall(x + 1, y + 1);
-      const se = isWall(x + 1, y - 1);
+      const w = isWall(x - 1, y), e = isWall(x + 1, y), n = isWall(x, y + 1), s = isWall(x, y - 1);
+      const nw = isWall(x - 1, y + 1), sw = isWall(x - 1, y - 1), ne = isWall(x + 1, y + 1), se = isWall(x + 1, y - 1);
 
       if (!n && !e) arc(sx, sy, R, -Math.PI / 2, 0);
       if (n && !e) line(sx + R, sy, sx + R, sy - half);
@@ -979,70 +1240,77 @@ function buildWallCache(walls, W, H, cell, layoutKey) {
       }
     }
   }
+  wallCaches[key] = off;
+  return off;
+}
+
+function renderBoard(cv, container, boardData, showHeat, t, now) {
+  const W = state.width, H = state.height;
+  const cell = fitCanvas(cv, container, W, H);
+  const c = cv.getContext('2d');
+
+  c.fillStyle = '#000000';
+  c.fillRect(0, 0, cv.width, cv.height);
+
+  if (showHeat && boardData.risk) {
+    for (const [gx, gy, intensity] of boardData.risk) {
+      c.fillStyle = `rgba(210, 28, 20, ${(0.14 + intensity * 0.62).toFixed(3)})`;
+      c.fillRect(gx * cell, (H - 1 - gy) * cell, cell, cell);
+    }
+    for (const [gx, gy, intensity] of boardData.hunt) {
+      c.fillStyle = `rgba(16, 185, 129, ${(0.14 + intensity * 0.60).toFixed(3)})`;
+      c.fillRect(gx * cell, (H - 1 - gy) * cell, cell, cell);
+    }
+  }
+
+  c.drawImage(getWallCache(state.walls, W, H, cell, state.map_id), 0, 0);
+
+  c.fillStyle = '#ffffff';
+  const dotR = Math.max(2, cell * 0.11);
+  for (const [fx, fy] of boardData.food) {
+    c.beginPath();
+    c.arc((fx + 0.5) * cell, (H - 1 - fy + 0.5) * cell, dotR, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  c.fillStyle = '#ffffff';
+  const capR = Math.max(4, cell * 0.27);
+  for (const [kx, ky] of boardData.capsules) {
+    c.beginPath();
+    c.arc((kx + 0.5) * cell, (H - 1 - ky + 0.5) * cell, capR, 0, Math.PI * 2);
+    c.fill();
+  }
+
+  const agentR = cell * 0.48;
+  const frozen = boardData.status && boardData.status !== 'playing';
+  const it = frozen ? 1.0 : t;
+  boardData.ghosts.forEach((g, idx) => {
+    const gx = lerp(g.px, g.x, it);
+    const gy = lerp(g.py, g.y, it);
+    drawGhost(c, (gx + 0.5) * cell, (H - 1 - gy + 0.5) * cell, agentR, GHOST_COLORS[idx % GHOST_COLORS.length], g.scared, g.dir, now);
+  });
+
+  const px = lerp(boardData.pacman.px, boardData.pacman.x, it);
+  const py = lerp(boardData.pacman.py, boardData.pacman.y, it);
+  drawPacman(c, (px + 0.5) * cell, (H - 1 - py + 0.5) * cell, agentR, boardData.pacman.dir, now);
 }
 
 function render(now) {
   requestAnimationFrame(render);
   if (!state) return;
-  resizeCanvas();
+  const t = (state.paused || state.countdown > 0) ? 1.0 : Math.min(1.0, (now - tickStartMs) / tickDurationMs);
 
-  const W = state.width, H = state.height;
-  const cell = canvas.width / W;
-  const t = state.paused ? 1.0 : Math.min(1.0, (now - tickStartMs) / tickDurationMs);
+  const aiBoard = {
+    pacman: state.pacman, ghosts: state.ghosts, food: state.food, capsules: state.capsules,
+    risk: state.risk, hunt: state.hunt, status: state.ai_status
+  };
 
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  if (state.heatmap) {
-    for (const [gx, gy, intensity] of state.risk) {
-      const px = gx * cell;
-      const py = (H - 1 - gy) * cell;
-      ctx.fillStyle = `rgba(210, 28, 20, ${(0.14 + intensity * 0.62).toFixed(3)})`;
-      ctx.fillRect(px, py, cell, cell);
-    }
-    for (const [gx, gy, intensity] of state.hunt) {
-      const px = gx * cell;
-      const py = (H - 1 - gy) * cell;
-      ctx.fillStyle = `rgba(16, 185, 129, ${(0.14 + intensity * 0.60).toFixed(3)})`;
-      ctx.fillRect(px, py, cell, cell);
-    }
+  if (state.vs_mode && state.human) {
+    renderBoard(canvasHuman, bodyHuman, state.human, false, t, now);
+    renderBoard(canvasAi, bodyAi, aiBoard, state.heatmap, t, now);
+  } else {
+    renderBoard(canvasSolo, soloWrap, aiBoard, state.heatmap, t, now);
   }
-
-  buildWallCache(state.walls, W, H, cell, state.map_id);
-  ctx.drawImage(wallCacheCanvas, 0, 0);
-
-  ctx.fillStyle = '#ffffff';
-  const dotR = Math.max(2, cell * 0.11);
-  for (const [fx, fy] of state.food) {
-    const cx = (fx + 0.5) * cell;
-    const cy = (H - 1 - fy + 0.5) * cell;
-    ctx.beginPath();
-    ctx.arc(cx, cy, dotR, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.fillStyle = '#ffffff';
-  const capR = Math.max(4, cell * 0.27);
-  for (const [kx, ky] of state.capsules) {
-    const cx = (kx + 0.5) * cell;
-    const cy = (H - 1 - ky + 0.5) * cell;
-    ctx.beginPath();
-    ctx.arc(cx, cy, capR, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const agentR = cell * 0.48;
-  state.ghosts.forEach((g, idx) => {
-    const gx = lerp(g.px, g.x, t);
-    const gy = lerp(g.py, g.y, t);
-    const cx = (gx + 0.5) * cell;
-    const cy = (H - 1 - gy + 0.5) * cell;
-    drawGhost(cx, cy, agentR, GHOST_COLORS[idx % GHOST_COLORS.length], g.scared, g.dir, now);
-  });
-
-  const px = lerp(state.pacman.px, state.pacman.x, t);
-  const py = lerp(state.pacman.py, state.pacman.y, t);
-  drawPacman((px + 0.5) * cell, (H - 1 - py + 0.5) * cell, agentR, state.pacman.dir, now);
 }
 
 requestAnimationFrame(render);
@@ -1102,21 +1370,22 @@ def make_handler(engine: PacmovEngine):
                 except Exception:
                     msg = {}
                 cmd = msg.get("cmd")
-                with engine.lock:
-                    if cmd == "toggle_manual":
-                        engine.manual_mode = not engine.manual_mode
-                    elif cmd == "toggle_heatmap":
-                        engine.show_heatmap = not engine.show_heatmap
-                    elif cmd == "toggle_pause":
-                        engine.paused = not engine.paused
-                    elif cmd == "tps":
-                        engine.tps = max(1.0, min(30.0, float(msg.get("value", 10))))
-                    elif cmd == "dir":
-                        engine.desired_dir = msg.get("value")
-                if cmd == "restart":
+                if cmd == "toggle_vs":
+                    engine.toggle_vs_mode()
+                elif cmd == "restart":
                     engine.restart()
                 elif cmd == "layout":
                     engine.set_layout(msg.get("value", "originalClassic"))
+                else:
+                    with engine.lock:
+                        if cmd == "toggle_heatmap":
+                            engine.show_heatmap = not engine.show_heatmap
+                        elif cmd == "toggle_pause":
+                            engine.paused = not engine.paused
+                        elif cmd == "tps":
+                            engine.tps = max(1.0, min(30.0, float(msg.get("value", 10))))
+                        elif cmd == "dir":
+                            engine.desired_dir = msg.get("value")
                 self._send_json({"ok": True})
             else:
                 self.send_error(404)
