@@ -50,6 +50,17 @@ class MarkovAgent(Agent):
         # Espacio de Estados S. Las casillas son coordenadas x, y.
         self.pos_to_idx = {}  # Diccionario que traduce (x, y) a núm de estado i (0, ..., N-1).
         self.idx_to_pos = {}  # Diccionario que traduce núm de estado i a (x, y).
+        self.games_completed = 0
+        self.wins_count = 0
+        self.last_manual_action = 'Stop'
+
+    def final(self, state):
+        self.games_completed += 1
+        if state.is_win():
+            self.wins_count += 1
+        graphics_utils.update_kiosk_stats(
+            self.games_completed + 1, self.wins_count, self.games_completed
+        )
 
     # Función auxiliar que analiza las paredes del mapa y crea los diccionarios de estados y llena P.
     def build_transition_matrix(self, gameState):
@@ -230,6 +241,7 @@ class MarkovAgent(Agent):
         # Matriz de pagos (se penaliza la muerte).
 
         death_penalty = -500  # Un valor lo suficientemente grande para forzar al modelo, pero que no aproxima a -inf.
+        candidate_positions = []
 
         # Para cada acción legal a vamos a calcular su viabilidad.
         for a in actions:
@@ -237,6 +249,7 @@ class MarkovAgent(Agent):
             successor = gameState.generate_successor(0, a)  # Successor permite simular el movimiento de pacman.
             new_pos = successor.get_pacman_position()  # Posible nueva posición de pacman.
             new_idx = self.pos_to_idx[new_pos]  # Posible nueva posición en índice de pacman.
+            candidate_positions.append((a, new_pos))
 
             # Calculamos la probabilidad de colisión dada por Chapman (riesgo aleatorio).
             prob_col_1 = sum(self.P[g_i, new_idx] for g_i in normal_ghost_index)
@@ -345,7 +358,27 @@ class MarkovAgent(Agent):
                     blue = int(45 + intensity * 135)
                     gx, gy = self.idx_to_pos[idx]
                     cells.append((gx, gy, f'#{red:02x}{green:02x}{blue:02x}'))
-            graphics_utils.draw_risk_heatmap(cells, walls.width, walls.height)
+            decision_cells = [
+                (pos[0], pos[1], act == best_action) for (act, pos) in candidate_positions
+            ]
+            graphics_utils.draw_risk_heatmap(cells, walls.width, walls.height, decision_cells=decision_cells)
+
+        # Modo Manual interactivo (tecla M) para que visitantes jueguen con las flechas
+        if graphics_utils._manual_mode:
+            keys = graphics_utils.keys_pressed()
+            key_map = {
+                'Up': 'North', 'w': 'North', 'W': 'North',
+                'Down': 'South', 's': 'South', 'S': 'South',
+                'Left': 'West', 'a': 'West', 'A': 'West',
+                'Right': 'East', 'd': 'East', 'D': 'East',
+            }
+            for k in keys:
+                if k in key_map and key_map[k] in legal_actions:
+                    self.last_manual_action = key_map[k]
+                    return self.last_manual_action
+            if self.last_manual_action in legal_actions:
+                return self.last_manual_action
+            return 'Stop' if 'Stop' in legal_actions else legal_actions[0]
 
         # Devolvemos la mejor acción encontrada en el espacio de búsqueda.
         return best_action

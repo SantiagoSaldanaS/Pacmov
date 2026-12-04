@@ -34,6 +34,63 @@ _canvas_tsize = 12
 _canvas_tserifs = 0
 _is_fullscreen = False
 _saved_geometry = None
+_show_heatmap = True
+_paused = False
+_manual_mode = False
+_kiosk_stats = {'game': 1, 'wins': 0, 'completed': 0}
+
+
+def _toggle_heatmap(event=None):
+    global _show_heatmap
+    _show_heatmap = not _show_heatmap
+    if not _show_heatmap and _canvas is not None:
+        _canvas.delete('risk_heatmap')
+        _canvas.delete('decision_overlay')
+
+
+def _toggle_pause(event=None):
+    global _paused
+    _paused = not _paused
+    update_kiosk_hud()
+
+
+def _toggle_manual(event=None):
+    global _manual_mode
+    _manual_mode = not _manual_mode
+    update_kiosk_hud()
+
+
+def update_kiosk_stats(game_num, wins, completed):
+    _kiosk_stats['game'] = game_num
+    _kiosk_stats['wins'] = wins
+    _kiosk_stats['completed'] = completed
+    update_kiosk_hud()
+
+
+def update_kiosk_hud():
+    if _canvas is None or _canvas_xs is None:
+        return
+    try:
+        _canvas.delete('kiosk_hud')
+        g = _kiosk_stats['game']
+        w = _kiosk_stats['wins']
+        c = _kiosk_stats['completed']
+        pct = int(round((w / c) * 100)) if c > 0 else 0
+        mode_txt = "PAUSA" if _paused else ("MANUAL (Flechas)" if _manual_mode else "IA MARKOV")
+        mode_col = "#f59e0b" if _paused else ("#38bdf8" if _manual_mode else "#4ade80")
+        font_sz = max(9, int((_canvas_ys + 1) * 0.015))
+        hud_text = f"#{g} | WINS: {w}/{c} ({pct}%) | {mode_txt}   [H:Mapa  M:Jugar  Espacio:Pausa]"
+        _canvas.create_text(
+            _canvas_xs - 14,
+            _canvas_ys - 12,
+            text=hud_text,
+            fill=mode_col,
+            anchor='e',
+            font=('Helvetica', font_sz, 'bold'),
+            tags='kiosk_hud'
+        )
+    except Exception:
+        pass
 
 
 def _get_current_monitor_rect(win):
@@ -108,9 +165,15 @@ def sleep(secs):
     if _root_window is None:
         time.sleep(secs)
     else:
+        while _paused and _root_window is not None:
+            _root_window.update()
+            time.sleep(0.05)
         _root_window.update_idletasks()
-        _root_window.after(int(1000 * secs), _root_window.quit)
-        _root_window.mainloop()
+        if secs > 0:
+            _root_window.after(int(1000 * secs), _root_window.quit)
+            _root_window.mainloop()
+        else:
+            _root_window.update()
 
 
 def begin_graphics(width=640, height=480, color=format_color(0, 0, 0), title=None):
@@ -156,6 +219,11 @@ def begin_graphics(width=640, height=480, color=format_color(0, 0, 0), title=Non
     # Bind to key-down and key-up events
     _root_window.bind("<F11>", _toggle_fullscreen)
     _root_window.bind("<Escape>", _exit_fullscreen)
+    _root_window.bind("<h>", _toggle_heatmap)
+    _root_window.bind("<H>", _toggle_heatmap)
+    _root_window.bind("<space>", _toggle_pause)
+    _root_window.bind("<m>", _toggle_manual)
+    _root_window.bind("<M>", _toggle_manual)
     _root_window.bind("<KeyPress>", _keypress)
     _root_window.bind("<KeyRelease>", _keyrelease)
     _root_window.bind("<FocusIn>", _clear_keys)
@@ -214,36 +282,39 @@ def draw_background():
         _canvas.addtag_withtag('bg_rect', bg)
 
 
-def draw_risk_heatmap(cells, grid_width, grid_height):
-    """Draw Markov risk/hunt heatmap cells right above background and below walls/dots/agents."""
+def draw_risk_heatmap(cells, grid_width, grid_height, decision_cells=None):
+    """Draw Markov risk/hunt heatmap cells and Pacman decision indicators."""
     if _canvas is None or _canvas_xs is None:
         return
     try:
         _canvas.delete('risk_heatmap')
+        _canvas.delete('decision_overlay')
         grid_size = (_canvas_xs + 1) / float(grid_width + 1)
         half = grid_size * 0.5
-        for (gx, gy, color) in cells:
-            cx = (gx + 1) * grid_size
-            cy = (grid_height - gy) * grid_size
-            _canvas.create_rectangle(
-                cx - half, cy - half, cx + half, cy + half,
-                fill=color, outline='', tags='risk_heatmap'
-            )
-        if _canvas.find_withtag('bg_rect'):
-            _canvas.tag_raise('risk_heatmap', 'bg_rect')
-            _canvas.tag_lower('risk_heatmap')
-            _canvas.tag_raise('risk_heatmap', 'bg_rect')
-        if not _canvas.find_withtag('risk_legend'):
-            font_sz = max(10, int(grid_size * 0.48))
-            _canvas.create_text(
-                _canvas_xs - grid_size * 0.6,
-                _canvas_ys - grid_size * 0.45,
-                text="riesgo  P + 0.5P² + 0.25P³",
-                fill='#e05a47',
-                anchor='e',
-                font=('Helvetica', font_sz, 'bold'),
-                tags='risk_legend'
-            )
+        if _show_heatmap:
+            for (gx, gy, color) in cells:
+                cx = (gx + 1) * grid_size
+                cy = (grid_height - gy) * grid_size
+                _canvas.create_rectangle(
+                    cx - half, cy - half, cx + half, cy + half,
+                    fill=color, outline='', tags='risk_heatmap'
+                )
+            if _canvas.find_withtag('bg_rect'):
+                _canvas.tag_lower('risk_heatmap')
+                _canvas.tag_raise('risk_heatmap', 'bg_rect')
+            if decision_cells:
+                for (gx, gy, is_best) in decision_cells:
+                    cx = (gx + 1) * grid_size
+                    cy = (grid_height - gy) * grid_size
+                    r = grid_size * (0.28 if is_best else 0.16)
+                    col = '#22c55e' if is_best else '#64748b'
+                    _canvas.create_oval(
+                        cx - r, cy - r, cx + r, cy + r,
+                        outline=col, width=2 if is_best else 1,
+                        fill='#22c55e' if is_best else '',
+                        tags='decision_overlay'
+                    )
+        update_kiosk_hud()
     except Exception:
         pass
 
